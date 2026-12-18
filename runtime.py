@@ -108,7 +108,7 @@ def hero(title: str, subtitle: str) -> None:
 # ----------------------------------------------------------------------
 # Top toast — slides down from the top, holds ~1.5s, slides back up.
 # Queue a message with flash(); render_flash() (called once per run from
-# app.py) shows it. A counter forces the DOM node to be recreated so the
+# streamlit_app.py) shows it. A counter forces the DOM node to be recreated so the
 # CSS animation replays every time, even for an identical message.
 # ----------------------------------------------------------------------
 def flash(message: str, icon: str = "✅") -> None:
@@ -276,7 +276,7 @@ def _alert_watch() -> None:
 
 
 # ----------------------------------------------------------------------
-# Shared sidebar control panel (rendered once from app.py, under the nav)
+# Shared sidebar control panel (rendered once from streamlit_app.py, under the nav)
 # ----------------------------------------------------------------------
 def render_sidebar(monitor: MarketMonitor) -> None:
     cfg = monitor.cfg

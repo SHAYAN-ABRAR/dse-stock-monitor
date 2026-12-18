@@ -33,10 +33,15 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 CONFIG_JSON_PATH = PROJECT_ROOT / "config.json"
 
+# Vercel's code directory is read-only; /tmp is its only writable place.
+# shortcut: /tmp lives only as long as one Vercel instance (data resets after
+# idle time), move to a hosted database when watchlists/alerts must persist.
+DATA_DIR = Path("/tmp") if os.getenv("VERCEL") else PROJECT_ROOT
+
 # Settings changed from the dashboard at runtime (e.g. the recipient
 # WhatsApp number) are persisted here and applied with HIGHEST
 # precedence on startup -- they survive restarts and beat .env values.
-USER_SETTINGS_PATH = PROJECT_ROOT / "user_settings.json"
+USER_SETTINGS_PATH = DATA_DIR / "user_settings.json"
 
 
 def _load_user_settings() -> Dict[str, Any]:
@@ -113,7 +118,7 @@ class AppConfig:
     # (~396 stocks). The monitor refreshes the in-memory market cache on
     # this cadence; history + alerts are recorded only for tracked stocks.
     refresh_interval_seconds: int = 60
-    market_db_path: str = str(PROJECT_ROOT / "dse_market.db")
+    market_db_path: str = str(DATA_DIR / "dse_market.db")
     history_retention_days: int = 30             # prune older price history
     max_cards: int = 60                          # safety cap on rendered cards
 
@@ -141,8 +146,8 @@ class AppConfig:
     alert_cooldown_seconds: int = 600            # min gap between target alerts
 
     # --- Storage ---
-    db_path: str = str(PROJECT_ROOT / "dse_monitor.db")
-    csv_log_path: str = str(PROJECT_ROOT / "scrape_log.csv")
+    db_path: str = str(DATA_DIR / "dse_monitor.db")
+    csv_log_path: str = str(DATA_DIR / "scrape_log.csv")
 
     # ------------------------------------------------------------------
     @property

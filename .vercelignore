@@ -1,0 +1,12 @@
+# Keep secrets, local runtime data and the virtualenv out of Vercel uploads
+.env*
+config.json
+user_settings.json
+*.db
+*.db-wal
+*.db-shm
+scrape_log.csv
+.venv/
+venv/
+__pycache__/
+.devcontainer/

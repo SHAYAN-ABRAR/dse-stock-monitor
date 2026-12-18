@@ -12,3 +12,9 @@ backgroundColor = "#0b1322"
 secondaryBackgroundColor = "#0f1830"
 textColor = "#e8eefc"
 font = "sans serif"
+
+# Vercel installs packages under _vendor/ instead of site-packages, which
+# makes Streamlit guess it runs from a source checkout and skip serving
+# its own web frontend (every page 404s). Pin the normal production mode.
+[global]
+developmentMode = false

@@ -42,7 +42,8 @@ Data source: <https://www.dsebd.org/latest_share_price_scroll_l.php>
 
 ```
 DSE/
-├── app.py                  # Entry: page config, theme, st.navigation, sidebar
+├── streamlit_app.py        # Entry: page config, theme, st.navigation, sidebar
+├── app.py                  # ASGI entry for Vercel (serves streamlit_app.py via st.App)
 ├── runtime.py              # Cached MarketMonitor singleton + shared chrome
 │
 ├── views/                  # One file per navigation page
@@ -99,7 +100,7 @@ copy .env.example .env            # Windows  (cp on macOS/Linux)
 # ...edit .env with your Twilio credentials and numbers
 
 # 4. Run
-streamlit run app.py
+streamlit run streamlit_app.py
 ```
 
 Open <http://localhost:8501>. The whole market loads on first paint. Add
@@ -107,6 +108,22 @@ stocks from **Market Overview** or **My Dashboard**, then watch the live
 cards. Everything (Twilio credentials, refresh interval, selections,
 watchlists, alert rules) can be configured **inside the app** — no restart
 needed.
+
+---
+
+## ☁️ Deploying (Vercel)
+
+Hosted on Vercel's Python runtime: `app.py` wraps `streamlit_app.py` in
+Streamlit's ASGI server (`st.App`), and the browser talks to it over a
+WebSocket. To redeploy from this folder: `vercel deploy --prod`.
+
+- The dependency bundle is ~590 MB, so the project needs the environment
+  variable `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` (already set).
+- Put the Twilio keys (`TWILIO_*`, `RECIPIENT_WHATSAPP_NUMBER`) in the
+  project's environment variables; `.env` is never uploaded.
+- Vercel runs the app serverless: the SQLite data and in-app settings live
+  in `/tmp` and reset when the instance goes idle, and the monitor (and
+  WhatsApp alerts) only runs while someone has the page open.
 
 ---
 
