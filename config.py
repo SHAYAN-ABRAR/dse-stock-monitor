@@ -107,7 +107,10 @@ class AppConfig:
     target_max_price: float = 145.0
 
     # --- Scraping ---
-    scrape_url: str = "https://www.dsebd.org/latest_share_price_scroll_l.php"
+    # shortcut: www.dsebd.org pages were retired (HTTP 410) for the new
+    # www.dse.com.bd; old.dsebd.org still serves them live. If it goes away,
+    # port to the new site's JSON feed (www.dse.com.bd/api/live/snapshot).
+    scrape_url: str = "https://old.dsebd.org/latest_share_price_scroll_l.php"
     polling_interval_seconds: int = 120          # every 2 minutes (legacy single-stock)
     request_timeout_seconds: int = 25
     max_retries_per_scrape: int = 3

@@ -2,7 +2,7 @@
   "trading_code": "OLYMPIC",
   "target_min_price": 143,
   "target_max_price": 145,
-  "scrape_url": "https://www.dsebd.org/latest_share_price_scroll_l.php",
+  "scrape_url": "https://old.dsebd.org/latest_share_price_scroll_l.php",
   "polling_interval_seconds": 120,
   "request_timeout_seconds": 25,
   "max_retries_per_scrape": 3,

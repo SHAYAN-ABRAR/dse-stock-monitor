@@ -5,7 +5,7 @@ Whole-market scraper for the DSE "Latest Share Price" page.
 
 A single HTTP request to
 
-    https://www.dsebd.org/latest_share_price_scroll_l.php
+    https://old.dsebd.org/latest_share_price_scroll_l.php
 
 returns the entire market (~396 instruments) in one HTML table. This
 module parses every row into a structured ``StockQuote`` and returns a

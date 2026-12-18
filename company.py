@@ -6,7 +6,7 @@ Full company-page scraper + report exporters for one DSE stock.
 Given a trading code, this module downloads EVERYTHING shown on the
 stock's official DSE company page
 
-    https://www.dsebd.org/displayCompany.php?name=<CODE>
+    https://old.dsebd.org/displayCompany.php?name=<CODE>
 
 — market information, basic information, dividends, interim / audited
 financial performance, P/E tables, other information, corporate
@@ -57,8 +57,8 @@ from utils import DHAKA_FMT
 
 logger = logging.getLogger(__name__)
 
-COMPANY_URL = "https://www.dsebd.org/displayCompany.php"
-GRAPH_URL = "https://www.dsebd.org/php_graph/monthly_graph.php"
+COMPANY_URL = "https://old.dsebd.org/displayCompany.php"
+GRAPH_URL = "https://old.dsebd.org/php_graph/monthly_graph.php"
 
 # The three graphs offered on the company page, exported at the
 # "2 years" duration (the page encodes durations in months: 24 = 2 years).
@@ -525,7 +525,7 @@ def excel_download_bytes(code: str) -> bytes:
 # feasible (~minutes) while staying gentle on dsebd.org.
 BULK_MAX_WORKERS = 6
 
-BULK_SOURCE = "https://www.dsebd.org"
+BULK_SOURCE = "https://old.dsebd.org"
 
 # One failed stock recorded as (trading code, reason).
 Failure = Tuple[str, str]
