@@ -808,6 +808,53 @@ div[data-baseweb="select"] svg, div[data-baseweb="select"] [data-baseweb="icon"]
 """
 
 
+# ----------------------------------------------------------------------
+# Light-only patches. config.toml pins Streamlit's base theme to dark, so
+# these widget internals keep dark-theme colours on the light page. Added
+# only in light mode, so dark mode stays exactly as Streamlit draws it.
+# ----------------------------------------------------------------------
+_LIGHT_CSS = """
+/* unticked checkbox square (a ticked one keeps the purple primary fill) */
+label[data-baseweb="checkbox"]:has(> input:not(:checked)) > span:first-child {
+    background-color: var(--input-bg) !important; border-color: var(--border-2) !important;
+}
+/* st.code block + inline `code` in markdown and captions */
+[data-testid="stCode"] pre {
+    background: var(--surface-inset) !important; color: var(--text) !important;
+    border: 1px solid var(--border);
+}
+[data-testid="stMarkdownContainer"] :not(pre) > code,
+[data-testid="stCaptionContainer"] :not(pre) > code {
+    background: var(--surface-3) !important; color: var(--text) !important;
+}
+/* help tooltips: the visible box is the tooltip layer's child */
+div[data-baseweb="tooltip"] > div {
+    background: var(--menu-bg) !important; border: 1px solid var(--border);
+    box-shadow: 0 8px 24px var(--shadow-card);
+}
+div[data-baseweb="tooltip"] [data-testid="stTooltipContent"] * { color: var(--text) !important; }
+/* st.toast */
+[data-testid="stToast"] {
+    background: var(--menu-bg) !important; border: 1px solid var(--border);
+    box-shadow: 0 10px 30px var(--shadow-strong);
+}
+[data-testid="stToast"] * { color: var(--text) !important; }
+/* st.progress track (the filled part keeps the primary colour) */
+[data-testid="stProgressBarTrack"] { background: var(--border-2) !important; }
+/* Plotly chart toolbar (on hover); its default fill is half-black */
+.modebar-group { background-color: rgba(255,255,255,0.85) !important; }
+.modebar-btn path { fill: var(--text-faint) !important; }
+.modebar-btn:hover path, .modebar-btn.active path { fill: var(--text) !important; }
+/* "Stop" next to the running icon in the header */
+[data-testid="stStatusWidget"] button { color: var(--text) !important; }
+/* alert text: the dark theme's pastel blue/yellow/green/red fade out on white */
+[data-testid="stAlertContentInfo"], [data-testid="stAlertContentInfo"] * { color: #1d4ed8 !important; }
+[data-testid="stAlertContentWarning"], [data-testid="stAlertContentWarning"] * { color: #92400e !important; }
+[data-testid="stAlertContentSuccess"], [data-testid="stAlertContentSuccess"] * { color: #047857 !important; }
+[data-testid="stAlertContentError"], [data-testid="stAlertContentError"] * { color: #b91c1c !important; }
+"""
+
+
 def _root_vars(theme: str) -> str:
     palette = _PALETTES.get(theme, _PALETTES["dark"])
     body = "".join(f"  --{key}: {value};\n" for key, value in palette.items())
@@ -816,5 +863,6 @@ def _root_vars(theme: str) -> str:
 
 def inject(theme: str = "dark") -> None:
     """Inject the global premium theme for the chosen ``theme`` (dark|light)."""
-    st.markdown("<style>\n" + _root_vars(theme) + _BASE_CSS + "\n</style>",
+    light = _LIGHT_CSS if theme == "light" else ""
+    st.markdown("<style>\n" + _root_vars(theme) + _BASE_CSS + light + "\n</style>",
                 unsafe_allow_html=True)
