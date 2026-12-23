@@ -179,6 +179,22 @@ class Page(unittest.TestCase):
         self.assertNotIn("<title>Streamlit", app.INDEX)
         self.assertNotIn("favicon.png", app.INDEX)
 
+    def test_images_are_served(self):
+        # Starlette 1.8+ drops the start of every image Streamlit 1.58 sends.
+        sent = []
+
+        async def receive():
+            await asyncio.Event().wait()  # the browser just waits
+
+        async def send(message):
+            sent.append(message)
+
+        asyncio.run(asyncio.wait_for(app.app(
+            {"type": "http", "method": "GET", "path": "/favicon.png",
+             "root_path": "", "query_string": b"", "headers": []},
+            receive, send), 10))
+        self.assertEqual(sent[0].get("status"), 200)
+
 
 if __name__ == "__main__":
     unittest.main()

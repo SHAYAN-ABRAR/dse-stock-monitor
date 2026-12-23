@@ -3,6 +3,9 @@
 # which changes between releases (1.68 drew inputs and alerts dark in light
 # mode). Re-check both themes on every page before raising this.
 streamlit==1.58.0
+# Pinned: from 1.8 on, Streamlit 1.58.0 can no longer serve images or sounds
+# (they answer 500). Raise the two together.
+starlette==1.7.0
 requests>=2.31.0
 certifi>=2024.2.2
 beautifulsoup4>=4.12.0
