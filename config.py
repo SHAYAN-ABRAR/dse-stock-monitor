@@ -4,13 +4,12 @@ config.py
 Centralised configuration management for the DSE Stock Monitor.
 
 Configuration is loaded (in order of precedence):
-    1. Streamlit secrets  (st.secrets)  -> for Streamlit Cloud deployment
-    2. Environment variables (.env)     -> for local / server deployment
-    3. config.json                      -> non-secret defaults
-    4. Hard-coded fallback defaults
+    1. Environment variables  -> the Vercel project's settings, or .env
+    2. config.json            -> non-secret defaults
+    3. Hard-coded fallback defaults
 
-Secrets (Twilio credentials, phone numbers) should live in .env or
-st.secrets. Non-secret tunables (price range, polling interval, trading
+Secrets (Twilio credentials, phone numbers) should live in environment
+variables. Non-secret tunables (price range, polling interval, trading
 hours) can live in config.json and are editable at runtime from the UI.
 """
 
@@ -65,24 +64,8 @@ def save_user_setting(key: str, value: Any) -> None:
         logger.error("Could not write user_settings.json: %s", exc)
 
 
-def _streamlit_secret(key: str) -> Optional[str]:
-    """Read a key from st.secrets without crashing outside Streamlit."""
-    try:
-        import streamlit as st  # imported lazily on purpose
-
-        if key in st.secrets:
-            return str(st.secrets[key])
-    except Exception:
-        # No secrets.toml, or not running inside Streamlit -- both fine.
-        pass
-    return None
-
-
 def _get(key: str, default: Any = None, json_cfg: Optional[Dict[str, Any]] = None) -> Any:
     """Resolve a config key using the precedence chain."""
-    value = _streamlit_secret(key)
-    if value is not None:
-        return value
     value = os.getenv(key)
     if value is not None:
         return value
@@ -181,7 +164,7 @@ class AppConfig:
 
 
 def load_config() -> AppConfig:
-    """Build an AppConfig from secrets / env / config.json / defaults."""
+    """Build an AppConfig from env / config.json / defaults."""
     json_cfg: Dict[str, Any] = {}
     if CONFIG_JSON_PATH.exists():
         try:

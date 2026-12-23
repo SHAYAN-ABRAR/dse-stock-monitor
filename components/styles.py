@@ -556,6 +556,9 @@ div[data-baseweb="select"] *, div[data-baseweb="input"] * { color: var(--input-t
 .stMultiSelect [data-baseweb="tag"] *, [data-testid="stMultiSelect"] [data-baseweb="tag"] * { color:#fff !important; fill:#fff !important; }
 /* placeholder + value text */
 input::placeholder, textarea::placeholder { color: var(--text-faint) !important; }
+/* text cursor: the pinned dark base theme makes it near-white, which can't
+   be seen on light mode's white inputs */
+input, textarea { caret-color: var(--input-text) !important; }
 
 /* ---- Portaled baseweb surfaces (st.popover, selectbox/multiselect menus,
         tooltips). These render in a layer on <body>, and their dark fill is

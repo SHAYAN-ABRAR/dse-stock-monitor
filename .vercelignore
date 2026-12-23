@@ -1,4 +1,4 @@
-# Keep secrets, local runtime data and the virtualenv out of Vercel uploads
+# Keep secrets, local runtime data, the virtualenv and tests out of Vercel
 .env*
 config.json
 user_settings.json
@@ -9,4 +9,4 @@ scrape_log.csv
 .venv/
 venv/
 __pycache__/
-.devcontainer/
+tests/

@@ -71,6 +71,7 @@ GRAPH_DURATION_MONTHS = 24
 GRAPH_DURATION_LABEL = "2 Years"
 
 REQUEST_TIMEOUT_SECONDS = 30
+RETRY_SECONDS = 40         # keep asking for a page this long before giving up
 CACHE_TTL_SECONDS = 300.0  # CSV + Excel of one stock share a single scrape
 
 # Graph popups embed the series as dygraphs CSV literals:
@@ -81,6 +82,10 @@ _GRAPH_POINT_RE = re.compile(r'"(\d{4}-\d{2}-\d{2}),(-?\d+(?:\.\d+)?)\\n"')
 
 class CompanyFetchError(RuntimeError):
     """Raised when the company page (or a required part) cannot be fetched."""
+
+
+class PageGoneError(CompanyFetchError):
+    """DSE doesn't have this page (any more)."""
 
 
 @dataclass
@@ -121,25 +126,46 @@ class CompanyReport:
 # ----------------------------------------------------------------------
 # Fetching
 # ----------------------------------------------------------------------
-def _get(url: str, params: Dict[str, object]) -> str:
-    """HTTP GET with one retry. Raises CompanyFetchError on failure."""
-    last_error = "unknown error"
-    for attempt in (1, 2):
+_worker = threading.local()  # .session: a bulk worker's kept-alive connection
+
+
+def _open_session() -> None:
+    """Give this bulk worker one connection for all its requests (a new TLS
+    handshake per request took over half of the fetching time). One each:
+    a requests.Session must not be shared between threads."""
+    _worker.session = requests.Session()
+
+
+def _get(url: str, params: Optional[Dict[str, object]] = None) -> str:
+    """HTTP GET, retried with growing pauses. Raises CompanyFetchError.
+
+    DSE has hiccups of a few seconds in which it sends cut-off pages as
+    HTTP 200, so a page only counts once its closing tag has arrived.
+    """
+    give_up_at = time.monotonic() + RETRY_SECONDS
+    pause = 1
+    while True:
         try:
-            resp = requests.get(
+            resp = getattr(_worker, "session", requests).get(
                 url, params=params, headers=HEADERS,
                 verify=_ca_bundle_path(), timeout=REQUEST_TIMEOUT_SECONDS,
             )
+            if resp.status_code in (404, 410):
+                raise PageGoneError(
+                    f"Could not fetch {url}: HTTP {resp.status_code}")
             resp.raise_for_status()
-            if len(resp.text) < 500:
-                last_error = "response suspiciously small (possible block page)"
-            else:
-                return resp.text
+            html = resp.text
+            if len(html) >= 500 and "</html>" in html:
+                return html
+            error = "the page arrived incomplete"
         except requests.exceptions.RequestException as exc:
-            last_error = str(exc)
-        if attempt == 1:
-            time.sleep(1)
-    raise CompanyFetchError(f"Could not fetch {url}: {last_error}")
+            error = str(exc)
+            if exc.response is not None and exc.response.status_code < 500:
+                give_up_at = 0     # refused (4xx): asking again won't help
+        if time.monotonic() + pause > give_up_at:
+            raise CompanyFetchError(f"Could not fetch {url}: {error}")
+        time.sleep(pause)
+        pause *= 2
 
 
 def _soup(html: str) -> BeautifulSoup:
@@ -217,7 +243,9 @@ def _parse_company_page(html: str, code: str) -> Tuple[str, List[Section]]:
     the "Company Name:" heading is site chrome (ticker, sidebar) and is
     skipped; every cell after it is kept.
     """
-    soup = _soup(html)
+    # Parse from that heading on: the chrome is most of the parsing time.
+    start = html.rfind("<h2", 0, max(0, html.find("Company Name:")))
+    soup = _soup(html[max(0, start):])
     company_name = code
     sections: List[Section] = []
     current_title: Optional[str] = None
@@ -252,11 +280,10 @@ def _parse_company_page(html: str, code: str) -> Tuple[str, List[Section]]:
 def _fetch_graph(code: str, graph_type: str, graph_name: str) -> GraphSeries:
     """Fetch one graph popup and pull its embedded (date, value) series."""
     title = f"{graph_name} ({GRAPH_DURATION_LABEL})"
-    html = _get(GRAPH_URL, {
-        "inst": code,
-        "duration": GRAPH_DURATION_MONTHS,
-        "type": graph_type,
-    })
+    # The code goes in unescaped, as in DSE's own links: its graph script
+    # has no data for "KAY%26QUE".
+    html = _get(f"{GRAPH_URL}?inst={code}&duration={GRAPH_DURATION_MONTHS}"
+                f"&type={graph_type}")
     header = _GRAPH_HEADER_RE.search(html)
     value_col = header.group(1).strip() if header else graph_name
     points = [(date, float(value))
@@ -280,8 +307,9 @@ def fetch_company_report(code: str) -> CompanyReport:
     for graph_type, graph_name in GRAPH_TYPES:
         try:
             graphs.append(_fetch_graph(code, graph_type, graph_name))
-        except CompanyFetchError as exc:
-            # Keep the report useful even if one graph endpoint hiccups.
+        except PageGoneError as exc:
+            # Keep the report useful if DSE drops a graph. Any other error
+            # fails the stock: a report with a gap would pass as complete.
             logger.warning("Graph '%s' for %s failed: %s", graph_type, code, exc)
             graphs.append(GraphSeries(
                 title=f"{graph_name} ({GRAPH_DURATION_LABEL})",
@@ -525,6 +553,10 @@ def excel_download_bytes(code: str) -> bytes:
 # feasible (~minutes) while staying gentle on dsebd.org.
 BULK_MAX_WORKERS = 6
 
+# This many failures in a row (each one already retried) means DSE is down,
+# not hiccuping: stop instead of trying hundreds more.
+BULK_GIVE_UP_AFTER = 12
+
 BULK_SOURCE = "https://old.dsebd.org"
 
 # One failed stock recorded as (trading code, reason).
@@ -542,31 +574,88 @@ def fetch_reports_bulk(
     given, failures as ``(code, reason)`` for stocks whose scrape failed
     (the rest of the bundle still succeeds). ``progress_cb(done, total,
     code)`` is invoked after each stock completes — the bulk page uses it
-    to drive a progress bar. Individual reports go through the module's
-    TTL cache, so a CSV build followed by an Excel build (or a retry
-    after a partial failure) reuses the scrapes it already has.
+    to drive a progress bar, and may raise to stop the fetching.
+    Individual reports go through the module's TTL cache, so a CSV build
+    followed by an Excel build (or a retry after a partial failure) reuses
+    the scrapes it already has.
     """
     ordered = list(dict.fromkeys(
         c.strip().upper() for c in codes if c and c.strip()))
     total = len(ordered)
     results: Dict[str, CompanyReport] = {}
     errors: Dict[str, str] = {}
-    done = 0
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+    failed_in_a_row = 0
+    pool = ThreadPoolExecutor(max_workers=max_workers,
+                              initializer=_open_session)
+    try:
         futures = {pool.submit(get_company_report, c): c for c in ordered}
-        for future in as_completed(futures):
+        for done, future in enumerate(as_completed(futures), 1):
             code = futures[future]
             try:
                 results[code] = future.result()
+                failed_in_a_row = 0
             except Exception as exc:  # keep going — report the stragglers
                 logger.warning("Bulk report for %s failed: %s", code, exc)
                 errors[code] = str(exc)
-            done += 1
+                failed_in_a_row += 1
             if progress_cb:
                 progress_cb(done, total, code)
+            if failed_in_a_row >= BULK_GIVE_UP_AFTER:
+                break
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
     reports = [results[c] for c in ordered if c in results]
-    failures = [(c, errors[c]) for c in ordered if c in errors]
+    failures = [(c, errors.get(c, "Skipped: dsebd.org stopped answering"))
+                for c in ordered if c not in results]
     return reports, failures
+
+
+class BulkJob:
+    """One bulk export (fetching + building the file) in its own thread.
+
+    Streamlit aborts a running script on every click, search and
+    reconnect, so a build inside the page's script dies with it. This one
+    carries on; the page just watches ``done`` / ``latest`` and picks up
+    ``data`` (or ``error``) once ``finished``.
+    """
+
+    def __init__(self, codes: Sequence[str],
+                 build: Callable[[List[CompanyReport], List[Failure]], bytes],
+                 ) -> None:
+        self.total = len(codes)
+        self.done = 0
+        self.latest = ""
+        self.finished = False
+        self.data = b""
+        self.error = ""
+        self.fetched: List[str] = []        # trading codes in the file
+        self.failures: List[Failure] = []
+        self._cancelled = False
+        threading.Thread(target=self._run, args=(list(codes), build),
+                         name="bulk-download", daemon=True).start()
+
+    def cancel(self) -> None:
+        """Stop fetching. Requests already on their way just run out."""
+        self._cancelled = True
+
+    def _on_progress(self, done: int, total: int, code: str) -> None:
+        if self._cancelled:
+            raise CompanyFetchError("cancelled")
+        self.done, self.latest = done, code
+
+    def _run(self, codes: List[str], build) -> None:
+        try:
+            reports, self.failures = fetch_reports_bulk(
+                codes, progress_cb=self._on_progress)
+            if not reports:
+                raise CompanyFetchError(self.failures[0][1])
+            self.data = build(reports, self.failures)
+            self.fetched = [r.code for r in reports]
+        except Exception as exc:
+            logger.warning("Bulk download stopped: %s", exc)
+            self.error = str(exc) or repr(exc)
+        finally:
+            self.finished = True
 
 
 def _bulk_meta_rows(reports: List[CompanyReport],

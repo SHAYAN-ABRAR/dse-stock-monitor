@@ -12,7 +12,8 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from runtime import flash, get_monitor, kpi_card, live_clock, pill
+from components.search_box import search_box
+from runtime import get_monitor, kpi_card, live_clock, pill, stock_picker
 from utils import fmt_compact, fmt_money
 
 monitor = get_monitor()
@@ -173,8 +174,9 @@ df = pd.DataFrame([{
 } for q in quotes])
 
 f1, f2 = st.columns([2, 1])
-query = f1.text_input("Search by code, index number or sector",
-                      placeholder="e.g. OLYMPIC · 260 · Bank", key="ov_search")
+with f1:
+    query = search_box("e.g. OLYMPIC · 260 · Bank", key="ov_search",
+                       label="Search by code, index number or sector")
 sectors = ["All sectors"] + sorted({q.sector for q in quotes})
 sector = f2.selectbox("Sector", sectors, key="ov_sector")
 
@@ -205,25 +207,10 @@ st.caption(f"Showing {len(view)} of {len(df)} instruments")
 st.markdown(_market_table_html(view), unsafe_allow_html=True)
 
 # ---- Quick add to dashboard ----
-all_codes = [q.code for q in quotes]
-selected = monitor.get_selected()
-add = st.multiselect(
-    "➕ Add stocks to your dashboard",
-    options=all_codes, default=selected, key="ov_add",
+stock_picker(
+    "➕ Add stocks to your dashboard", [q.code for q in quotes], key="ov_add",
     help="Selected stocks appear as live cards on **My Dashboard** and are "
          "tracked for history + alerts.")
-# An empty multiselect never auto-wipes a non-empty selection (guards
-# against Streamlit garbage-collecting the widget after a sidebar rerun).
-if set(add) != set(selected) and (add or not selected):
-    added = [c for c in add if c not in selected]
-    removed = [c for c in selected if c not in add]
-    monitor.set_selected(add)
-    changes = ([(c, "added", "➕") for c in added]
-               + [(c, "removed", "🗑") for c in removed])
-    for code_, verb, icon in changes[:6]:
-        flash(f"{code_} {verb}", icon)
-    if len(changes) > 6:
-        flash(f"+{len(changes) - 6} more changes", "ℹ️")
 
 c1, c2 = st.columns([1, 4])
 if c1.button("Open My Dashboard →", type="primary", width="stretch"):

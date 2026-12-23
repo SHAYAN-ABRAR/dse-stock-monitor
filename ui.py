@@ -1,16 +1,13 @@
 """
-streamlit_app.py
-----------------
+ui.py
+-----
 DSE Terminal — multi-stock monitoring platform (Version 2).
 
-Entry point. Sets up the page, the global premium theme, the shared
-sidebar control panel, and the multi-view navigation. The heavy lifting
+The site itself, served by app.py. Sets up the page, the global premium
+theme, the shared sidebar control panel, and the multi-view navigation. The heavy lifting
 (scraping the whole market, storing history, evaluating alerts, sending
 WhatsApp notifications) runs in a background thread owned by the
 process-wide ``MarketMonitor`` singleton (see runtime.get_monitor).
-
-Run with:
-    streamlit run streamlit_app.py
 """
 
 from __future__ import annotations

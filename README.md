@@ -1,13 +1,13 @@
 # 📈 DSE Terminal — Live Multi-Stock Monitoring Platform
 
-A production-ready **Streamlit** platform that monitors the **entire Dhaka
-Stock Exchange (DSE)** — all ~396 listed instruments — in real time. Browse
-and search every stock, build a personal dashboard of live glassmorphic
-cards, open deep-dive analytics with professional charts, save watchlists,
-and get **WhatsApp alerts** (via Twilio) the moment a price condition is met
-— all wrapped in a premium, client-ready interface.
+A production-ready web platform, hosted on **Vercel**, that monitors the
+**entire Dhaka Stock Exchange (DSE)** — all ~396 listed instruments — in
+real time. Browse and search every stock, build a personal dashboard of live
+glassmorphic cards, open deep-dive analytics with professional charts, save
+watchlists, and get **WhatsApp alerts** (via Twilio) the moment a price
+condition is met — all wrapped in a premium, client-ready interface.
 
-Data source: <https://www.dsebd.org/latest_share_price_scroll_l.php>
+Data source: <https://old.dsebd.org/latest_share_price_scroll_l.php>
 (one request returns the whole market).
 
 > This is **Version 2** — a complete expansion of the original single-stock
@@ -20,12 +20,12 @@ Data source: <https://www.dsebd.org/latest_share_price_scroll_l.php>
 | Area | What you get |
 |---|---|
 | **Whole-market data** | One scrape pulls all ~396 stocks: index #, code, LTP, high, low, close, prev-close (YCP), change, change %, trades, value, volume |
-| **Market Overview** | Live breadth (advancers/decliners), turnover & volume KPIs, top gainers / losers / most-active, and a searchable table of every instrument |
+| **Market Overview** | Live breadth (advancers/decliners), turnover & volume KPIs, top gainers / losers / most-active, and a table of every instrument that filters as you type |
 | **Searchable multi-select** | Pick any number of stocks by trading code or index number (type-ahead, keyboard nav, multi-select) |
 | **Live dashboard** | Selected stocks render as responsive, colour-coded **glass cards** (green up / red down / blue flat) that auto-refresh — hover animations & micro-interactions |
 | **Deep-dive analytics** | Per-stock page: basic info, price data, trading activity, day-range indicator, performance gauge (bullish/neutral/bearish), AI momentum, and Plotly charts (live price trend, volume, price-vs-volume) |
 | **Company report download** | Every card has a **Download** dropdown (CSV / Excel): the stock's full DSE company page — every table — plus the Closing Price, Total Trade and Total Volume graphs at 2 years |
-| **Bulk report download** | Dedicated page: search + checkbox-pick any set of stocks — or **☑ Select all ~396** — then one Download dropdown exports every company report into ONE file, with a live progress bar. Three formats: **CSV data table** (one flat, machine-parsable table — one row per data point, loads straight into Excel / pandas / AI tools), **CSV report** (human-readable page layout) or **Excel** workbook |
+| **Bulk report download** | Dedicated page: search + checkbox-pick any set of stocks — or **☑ Select all ~396** — then one Download dropdown exports every company report into ONE file. It is built in the background with a live progress bar, so you can keep using the site; stocks you have saved are marked ✓ and left out of the next file. Three formats: **CSV data table** (one flat, machine-parsable table — one row per data point, loads straight into Excel / pandas / AI tools), **CSV report** (human-readable page layout) or **Excel** workbook |
 | **Historical storage** | Tracked stocks are recorded to **SQLite** (`dse_market.db`) for trend charts & analysis |
 | **Watchlists** | Create / load / delete named groups ("Banking", "High Volume", …); load one onto the dashboard in a click |
 | **Price alerts** | Per-stock rules — `above`, `below`, `enters a band`, `exits a band` — with per-rule cooldown; fires a **WhatsApp** message and logs every alert |
@@ -42,8 +42,9 @@ Data source: <https://www.dsebd.org/latest_share_price_scroll_l.php>
 
 ```
 DSE/
-├── streamlit_app.py        # Entry: page config, theme, st.navigation, sidebar
-├── app.py                  # ASGI entry for Vercel (serves streamlit_app.py via st.App)
+├── app.py                  # What Vercel runs: serves ui.py, keeps it alive there
+├── ui.py                   # The site: page setup, theme, navigation, sidebar
+├── vercel.json             # Vercel settings (framework, region)
 ├── runtime.py              # Cached MarketMonitor singleton + shared chrome
 │
 ├── views/                  # One file per navigation page
@@ -59,6 +60,7 @@ DSE/
 │   ├── styles.py           #   Global premium CSS theme
 │   ├── cards.py            #   Stock-card grid renderer
 │   ├── charts.py           #   Plotly charts (trend, volume, gauge, range)
+│   ├── search_box.py       #   Search box that filters as you type
 │   └── detail.py           #   Detailed analytics view
 │
 ├── market.py               # MarketScraper — full-table scrape → StockQuote[]
@@ -66,11 +68,12 @@ DSE/
 ├── market_db.py            # MarketRepository — SQLite (snapshot/history/rules/…)
 ├── market_monitor.py       # Background engine: refresh + alerts + AI
 │
-├── config.py               # Configuration (.env / secrets / json / user settings)
+├── config.py               # Configuration (env / json / user settings)
 ├── notifier.py             # Twilio WhatsApp messaging (no voice)
 ├── ai_analyzer.py          # Anomaly detection (IsolationForest + z-score + rule)
 ├── utils.py                # Trading hours, timezone, formatting helpers
 ├── certs/                  # Bundled DSE intermediate CA (TLS chain fix)
+├── tests/                  # Bulk download and connection tests (no network)
 ├── requirements.txt
 ├── .env.example            # Copy to .env and fill in
 └── README.md
@@ -99,24 +102,34 @@ pip install -r requirements.txt
 copy .env.example .env            # Windows  (cp on macOS/Linux)
 # ...edit .env with your Twilio credentials and numbers
 
-# 4. Run
-streamlit run streamlit_app.py
+# 4. Run (the same app Vercel runs)
+uvicorn app:app --port 8501
+
+# Tests
+python -m unittest discover tests
 ```
 
-Open <http://localhost:8501>. The whole market loads on first paint. Add
-stocks from **Market Overview** or **My Dashboard**, then watch the live
-cards. Everything (Twilio credentials, refresh interval, selections,
-watchlists, alert rules) can be configured **inside the app** — no restart
-needed.
+Open <http://localhost:8501>. Code changes show up on your next click. The
+whole market loads on first paint. Add stocks from **Market Overview** or
+**My Dashboard**, then watch the live cards. Everything (Twilio credentials,
+refresh interval, selections, watchlists, alert rules) can be configured
+**inside the app** — no restart needed.
 
 ---
 
 ## ☁️ Deploying (Vercel)
 
-Hosted on Vercel's Python runtime: `app.py` wraps `streamlit_app.py` in
-Streamlit's ASGI server (`st.App`), and the browser talks to it over a
-WebSocket. To redeploy from this folder: `vercel deploy --prod`.
+Every push to `main` deploys to Vercel's Python runtime, which runs
+`app.py`. To deploy this folder by hand: `vercel deploy --prod`.
 
+- `vercel.json` places the server in Mumbai (`bom1`), the Vercel region
+  closest to DSE and its users.
+- The pages are written with the Streamlit library, pinned in
+  `requirements.txt`. All its settings are in `app.py`.
+- Vercel's Hobby plan ends any connection after 300 seconds and destroys the
+  server with it. `app.py` therefore renews each open page's connection
+  before that, so sessions and running bulk downloads survive. If the plan's
+  limit ever changes, adjust `RECYCLE` and `RECYCLE_BY` there.
 - The dependency bundle is ~590 MB, so the project needs the environment
   variable `VERCEL_SUPPORT_LARGE_FUNCTIONS=1` (already set).
 - Put the Twilio keys (`TWILIO_*`, `RECIPIENT_WHATSAPP_NUMBER`) in the
@@ -140,7 +153,9 @@ WebSocket. To redeploy from this folder: `vercel deploy --prod`.
 5. **Alerts** — create price rules; matches fire a WhatsApp message.
 6. **Bulk Download** — search + tick any stocks (or **☑ Select all**) and
    export every company report as one file: flat CSV data table
-   (analysis-ready), formatted CSV report, or Excel workbook.
+   (analysis-ready), formatted CSV report, or Excel workbook. Keep the tab
+   open while it builds; you can use the other pages meanwhile. Saved stocks
+   are marked ✓ and skipped by Select all until you reload the site.
 7. **Settings** — Twilio credentials, **test message**, refresh cadence,
    and data status.
 
@@ -186,9 +201,8 @@ Time: 2026-06-16 11:42:00
 
 ## ⚙️ Configuration Keys
 
-Precedence: **Streamlit secrets → environment / .env → config.json →
-defaults**, with in-app changes (saved to `user_settings.json`) taking the
-highest precedence.
+Precedence: **environment / .env → config.json → defaults**, with in-app
+changes (saved to `user_settings.json`) taking the highest precedence.
 
 | Key (env / json) | Default | Description |
 |---|---|---|
@@ -221,8 +235,8 @@ no `verify=False` anywhere.
 - The latest snapshot is held in memory for instant card/table rendering.
 - **History is recorded only for tracked stocks** (selected + watchlisted +
   alert-rule stocks) to keep the database lean.
-- Background thread + `st.cache_resource` singleton means scraping never
-  blocks the UI; cards/charts refresh via Streamlit fragments.
+- One background thread does the scraping, so it never blocks the UI; cards
+  and charts refresh on their own.
 
 ---
 

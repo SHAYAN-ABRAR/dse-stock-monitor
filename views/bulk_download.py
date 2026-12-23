@@ -14,19 +14,21 @@ Layout keeps everything above the fold: one control bar (search ·
 select all · clear · the single Download dropdown with the three format
 options), the progress / ready banner right under it, then the
 scrollable checkbox grid — so the Download button never has to be
-scrolled to. Reports are fetched concurrently but gently.
+scrolled to. Reports are fetched concurrently but gently, by a BulkJob in
+its own thread: using the page (or a dropped connection) can't stop it.
+Once a file is saved its stocks are unticked and marked ✓, so the next
+file holds only new ones.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
-
 import streamlit as st
 
-from company import (BULK_MAX_WORKERS, fetch_reports_bulk,
-                     reports_to_csv_bytes, reports_to_excel_bytes,
-                     reports_to_flat_csv_bytes)
+from company import (BULK_MAX_WORKERS, BulkJob, reports_to_csv_bytes,
+                     reports_to_excel_bytes, reports_to_flat_csv_bytes)
+from components.search_box import search_box
 from runtime import get_monitor, hero
+from utils import now_dhaka
 
 # The three export formats. "flat" is one machine-parsable table (for
 # Excel / pandas / AI analysis); "csv" is the human-readable report
@@ -56,25 +58,81 @@ all_codes = [q.code for q in quotes]
 
 # The selection lives in ONE session set (not in the checkbox widgets):
 # Streamlit drops a widget's state the moment it isn't rendered, and the
-# search box hides most checkboxes most of the time. Each checkbox seeds
-# from — and writes back to — this set.
+# search box hides most checkboxes most of the time.
 sel: set = st.session_state.setdefault("bulkdl_sel", set())
 sel.intersection_update(all_codes)  # drop codes no longer listed
 
+# Stocks already saved to a file during this visit.
+downloaded: set = st.session_state.setdefault("bulkdl_downloaded", set())
 
-def _toggle(code: str) -> None:
-    if st.session_state.get(f"bulkdl_cb_{code}"):
-        sel.add(code)
-    else:
-        sel.discard(code)
+# The latest export: its BulkJob, format, file stamp and whether it was
+# saved. Stays until it's discarded or the next export starts.
+job = st.session_state.get("_bulkdl_job")
+building = job is not None and not job["run"].finished
 
 
-def _queue_job(codes: list, fmt: str) -> None:
-    st.session_state["_bulkdl_job"] = {"codes": codes, "fmt": fmt}
-    st.session_state.pop("_bulkdl_ready", None)
+def _box_key(code: str) -> str:
+    return f"bulkdl_cb_{st.session_state.get('_bulkdl_boxes', 0)}_{code}"
+
+
+def _read_boxes() -> None:
+    """Bring the set up to date with the user's clicks."""
+    for code in all_codes:
+        key = _box_key(code)
+        if key in st.session_state:
+            (sel.add if st.session_state[key] else sel.discard)(code)
+
+
+def _tick(codes, on: bool) -> None:
+    """Tick or untick stocks from code, by swapping in new checkboxes.
+    Assigning to the ones on the page isn't safe: until the browser has the
+    new value, each search or progress update sends back the old one, and
+    that looks just like the user undoing it."""
+    _read_boxes()
+    (sel.update if on else sel.difference_update)(codes)
+    st.session_state["_bulkdl_boxes"] = (
+        st.session_state.get("_bulkdl_boxes", 0) + 1)
+
+
+_read_boxes()
+
+
+def _start_job(codes: list, fmt: str) -> None:
+    st.session_state["_bulkdl_job"] = {
+        "run": BulkJob(codes, FMT_BUILDER[fmt]), "fmt": fmt, "saved": False,
+        "stamp": f"{now_dhaka(monitor.cfg):%Y-%m-%d_%H%M}"}
     # Popovers can't be closed programmatically — remount it closed.
     st.session_state["_bulkdl_nonce"] = nonce + 1
     st.rerun()
+
+
+def _discard_job() -> None:
+    job["run"].cancel()
+    st.session_state.pop("_bulkdl_job", None)
+
+
+def _job_saved() -> None:
+    """The file went to the browser — its stocks are done. Failed ones stay
+    ticked, so the next Download picks them up again."""
+    job["saved"] = True
+    _tick(job["run"].fetched, False)
+    downloaded.update(job["run"].fetched)
+
+
+def _tick_downloaded() -> None:
+    _tick(downloaded, True)
+    downloaded.clear()
+
+
+@st.fragment(run_every=2)
+def _progress(run: BulkJob, label: str) -> None:
+    if run.finished:
+        st.rerun()  # the whole page: swaps in the finished file
+    text = (f"Fetched {run.done} / {run.total} — building the {label} file…"
+            if run.done == run.total else
+            f"Fetching {run.done} / {run.total} company reports"
+            + (f" — latest: {run.latest}" if run.latest else "…"))
+    st.progress(run.done / run.total, text=text)
 
 
 # ======================================================================
@@ -88,10 +146,9 @@ st.markdown('<div class="section-title">📋 Choose stocks & download</div>',
 nonce = st.session_state.get("_bulkdl_nonce", 0)
 top = st.columns([2.4, 1.05, 0.95, 1.6], gap="small",
                  vertical_alignment="center")
-term = top[0].text_input(
-    "Search stocks", key="bulkdl_search",
-    placeholder="🔍 Search by trading code, sector or #index…",
-    label_visibility="collapsed")
+with top[0]:
+    term = search_box("🔍 Search by trading code, sector or #index…",
+                      key="bulkdl_search")
 
 t = term.strip().lower()
 shown = ([q for q in quotes
@@ -100,27 +157,26 @@ shown = ([q for q in quotes
          if t else quotes)
 
 # These buttons render BEFORE the download popover and the checkboxes, so
-# pushing the new state into the (already-existing) checkbox keys here is
-# picked up on this same run — the Download count updates instantly too.
-if top[1].button(f"☑ Select {'shown' if t else 'all'} ({len(shown)})",
+# both show the new ticks on this same run.
+fresh = [q.code for q in shown if q.code not in downloaded]
+if top[1].button(f"☑ Select {'shown' if t else 'all'} ({len(fresh)})",
                  width="stretch", key="bulkdl_select_all",
-                 disabled=not shown,
-                 help="Tick every stock currently listed in the grid below"):
-    for q in shown:
-        sel.add(q.code)
-        st.session_state[f"bulkdl_cb_{q.code}"] = True
+                 disabled=not fresh,
+                 help="Tick every stock listed in the grid below, except the "
+                      "ones you already downloaded (✓)"):
+    _tick(fresh, True)
 if top[2].button("☐ Clear", width="stretch", key="bulkdl_clear",
                  disabled=not sel, help="Untick everything"):
-    for q in shown:
-        st.session_state[f"bulkdl_cb_{q.code}"] = False
-    sel.clear()
+    _tick(list(sel), False)
 
 selected_codes = [q.code for q in quotes if q.code in sel]  # market order
 n_sel = len(selected_codes)
-label = (f"Download ({n_sel} of {len(all_codes)})"
+label = ("Downloading…" if building
+         else f"Download ({n_sel} of {len(all_codes)})"
          if n_sel else "Download — select stocks first")
 with top[3].popover(label, icon=":material/download:", width="stretch",
-                    disabled=not selected_codes, key=f"bulkdl_pop_{nonce}"):
+                    disabled=building or not selected_codes,
+                    key=f"bulkdl_pop_{nonce}"):
     st.caption(f"**{n_sel} stocks** — full DSE company page (every table) + "
                "the three 2-year graphs per stock, in one file.")
     if st.button("CSV — data table (for analysis)", icon=":material/dataset:",
@@ -128,78 +184,73 @@ with top[3].popover(label, icon=":material/download:", width="stretch",
                  help="One flat table (six fixed columns, one row per data "
                       "point) that loads straight into Excel, pandas or an "
                       "AI tool — the machine-readable choice"):
-        _queue_job(selected_codes, "flat")
+        _start_job(selected_codes, "flat")
     if st.button("CSV — formatted report", icon=":material/csv:",
                  width="stretch", key="bulkdl_csv",
                  help="Human-readable layout mirroring the DSE company page, "
                       "one block per stock — for reading, not parsing"):
-        _queue_job(selected_codes, "csv")
+        _start_job(selected_codes, "csv")
     if st.button("Excel workbook", icon=":material/table_view:",
                  width="stretch", key="bulkdl_xlsx",
                  help="Styled workbook: Overview sheet + one sheet per stock"):
-        _queue_job(selected_codes, "xlsx")
+        _start_job(selected_codes, "xlsx")
 
 st.caption(f"Tick stocks below (selection survives searching) — or "
            f"**☑ Select all** for the whole market. Each report is fetched "
            f"fresh from dsebd.org (4 pages per stock, {BULK_MAX_WORKERS} at "
-           "a time), so all ~396 take a few minutes. Keep this page open "
-           "while it builds.")
+           "a time), so all ~396 take a few minutes. You can keep searching "
+           "and ticking while it builds — just leave this tab open.")
 
-# ---- Build phase: fetch with progress, then hand over the bytes ------
+# ---- The export: progress, then the finished file one click away ------
 # Rendered here, right under the control bar, so it's visible on click.
-job = st.session_state.pop("_bulkdl_job", None)
 if job:
-    codes, fmt = job["codes"], job["fmt"]
-    total = len(codes)
-    progress = st.progress(0.0, text=f"Fetching 0 / {total} company reports…")
-
-    def _on_progress(done: int, n: int, code: str) -> None:
-        progress.progress(done / n,
-                          text=f"Fetching {done} / {n} company reports — "
-                               f"latest: {code}")
-
-    reports, failures = fetch_reports_bulk(codes, progress_cb=_on_progress)
-    progress.progress(1.0, text=f"Fetched {len(reports)} / {total} — "
-                                f"building the {FMT_LABEL[fmt]} file…")
-    with st.spinner(f"Structuring {len(reports)} reports into one "
-                    f"{FMT_LABEL[fmt]} file…"):
-        data = FMT_BUILDER[fmt](reports, failures)
-    st.session_state["_bulkdl_ready"] = {
-        "bytes": data, "fmt": fmt,
-        "count": len(reports), "failures": failures,
-        "stamp": datetime.now().strftime("%Y-%m-%d_%H%M"),
-    }
-    st.rerun()
-
-# ---- Ready phase: the finished file, one click away ------------------
-ready = st.session_state.get("_bulkdl_ready")
-if ready:
-    fmt, count = ready["fmt"], ready["count"]
-    size_mb = len(ready["bytes"]) / 1_000_000
-    r1, r2, r3 = st.columns([2.2, 1.6, 0.5], gap="small",
-                            vertical_alignment="center")
-    r1.success(f"**{FMT_LABEL[fmt]} ready** — {count} stocks · "
-               f"{size_mb:.1f} MB", icon="✅")
-    r2.download_button(
-        f"💾 Save {FMT_LABEL[fmt]}",
-        data=ready["bytes"],
-        file_name=(f"{FMT_STEM[fmt]}_{count}stocks_{ready['stamp']}"
-                   f".{FMT_EXT[fmt]}"),
-        mime=("text/csv" if FMT_EXT[fmt] == "csv"
-              else "application/vnd.openxmlformats-officedocument"
-                   ".spreadsheetml.sheet"),
-        type="primary", width="stretch", on_click="ignore",
-        key="bulkdl_save")
-    if r3.button("✕", width="stretch", key="bulkdl_discard",
-                 help="Drop the built file to free memory"):
-        st.session_state.pop("_bulkdl_ready", None)
-        st.rerun()
-    if ready["failures"]:
+    run, fmt = job["run"], job["fmt"]
+    row = st.columns([3.8, 0.5] if building or run.error else [2.2, 1.6, 0.5],
+                     gap="small", vertical_alignment="center")
+    if building:
+        with row[0]:
+            _progress(run, FMT_LABEL[fmt])
+    elif run.error:
+        row[0].error("**The download failed.** Your stocks are still ticked, "
+                     f"so you can try again. Reason: {run.error}", icon="❌")
+    else:
+        count = len(run.fetched)
+        row[0].success(f"**{FMT_LABEL[fmt]} "
+                       f"{'downloaded' if job['saved'] else 'ready'}** — "
+                       f"{count} stocks · {len(run.data) / 1_000_000:.1f} MB",
+                       icon="✅")
+        row[1].download_button(
+            "💾 Save again" if job["saved"] else f"💾 Save {FMT_LABEL[fmt]}",
+            data=run.data,
+            file_name=(f"{FMT_STEM[fmt]}_{count}stocks_{job['stamp']}"
+                       f".{FMT_EXT[fmt]}"),
+            mime=("text/csv" if FMT_EXT[fmt] == "csv"
+                  else "application/vnd.openxmlformats-officedocument"
+                       ".spreadsheetml.sheet"),
+            type="secondary" if job["saved"] else "primary",
+            width="stretch", on_click=_job_saved, key="bulkdl_save")
+    row[-1].button("✕", width="stretch", key="bulkdl_discard",
+                   on_click=_discard_job,
+                   help="Stop this download" if building
+                        else "Drop the built file to free memory")
+    if run.data and run.failures:
+        failed = [code for code, _ in run.failures]
         st.warning(
-            f"{len(ready['failures'])} stock(s) could not be fetched and are "
-            "listed in the file under FAILED STOCKS: "
-            + ", ".join(code for code, _ in ready["failures"]),
+            f"{len(failed)} stock(s) could not be fetched and are marked as "
+            "failed in the file. They stay ticked, so you can download them "
+            "again: " + ", ".join(failed[:12])
+            + (f" +{len(failed) - 12} more" if len(failed) > 12 else ""),
             icon="⚠️")
+
+if downloaded:
+    d1, d2 = st.columns([3.8, 1.1], gap="small", vertical_alignment="center")
+    d1.caption(f"✓ **{len(downloaded)} stocks already downloaded** — marked ✓ "
+               "below and skipped by Select all, so your next file holds only "
+               "new ones.")
+    d2.button("↺ Tick them again", width="stretch", key="bulkdl_again",
+              on_click=_tick_downloaded,
+              help="Put the ✓ stocks back in the selection, e.g. to get them "
+                   "in another format")
 
 # ======================================================================
 # Checkbox grid (scrollable, styled via st-key-bulkdl_grid)
@@ -211,9 +262,7 @@ with st.container(height=400, border=True, key="bulkdl_grid"):
     for start in range(0, len(shown), GRID):
         cols = st.columns(GRID, gap="small")
         for col, q in zip(cols, shown[start:start + GRID]):
-            key = f"bulkdl_cb_{q.code}"
-            if key not in st.session_state:
-                st.session_state[key] = q.code in sel
-            col.checkbox(f"{q.index}. **{q.code}**", key=key,
-                         on_change=_toggle, args=(q.code,),
+            mark = " ✓" if q.code in downloaded else ""
+            col.checkbox(f"{q.index}. **{q.code}**{mark}",
+                         value=q.code in sel, key=_box_key(q.code),
                          help=q.sector or "DSE listed security")

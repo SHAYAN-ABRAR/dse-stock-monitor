@@ -108,7 +108,7 @@ def hero(title: str, subtitle: str) -> None:
 # ----------------------------------------------------------------------
 # Top toast — slides down from the top, holds ~1.5s, slides back up.
 # Queue a message with flash(); render_flash() (called once per run from
-# streamlit_app.py) shows it. A counter forces the DOM node to be recreated so the
+# ui.py) shows it. A counter forces the DOM node to be recreated so the
 # CSS animation replays every time, even for an identical message.
 # ----------------------------------------------------------------------
 def flash(message: str, icon: str = "✅") -> None:
@@ -143,6 +143,51 @@ def render_flash() -> None:
     st.markdown(html, unsafe_allow_html=True)
 
 
+def stock_picker(label: str, options: list, key: str, **kwargs) -> None:
+    """The multiselect that edits the dashboard's stocks. Saves each edit
+    and queues one toast per change.
+
+    Only the user ever changes its value. One assigned from code can get
+    lost on its way to the browser (the next click cuts that run short), and
+    the browser would then report the old or an empty value like an edit.
+    So when the stocks were changed elsewhere (✕ on a card, Clear all, a
+    watchlist), a new widget with a new default takes this one's place.
+    """
+    monitor = get_monitor()
+    selected = monitor.get_selected()
+    mine = st.session_state.setdefault(f"_{key}", {"no": 0, "shows": selected})
+    if mine["shows"] != selected:
+        mine.update(no=mine["no"] + 1, shows=selected)
+    listed = [c for c in selected if c in options]
+    picked = st.multiselect(label, options, default=listed,
+                            key=f"{key}_{mine['no']}", **kwargs)
+    if len(listed) > 1 and not picked:  # ⊗ or Esc in the box: ask first,
+        mine["no"] += 1                 # and show them all until confirmed
+        request_confirm("_clear_all")
+    if st.session_state.get("_clear_all"):
+        confirm_action(
+            "Remove all stocks from your dashboard?",
+            "This clears every card (duplicates included). Your watchlists and "
+            "alert rules are kept.",
+            on_confirm=lambda: [monitor.remove_dashboard_stock(c)
+                                for c in monitor.get_selected()],
+            clear_key="_clear_all",
+            confirm_label="🗑 Yes, clear all",
+            success_message="Dashboard cleared", success_icon="🗑",
+        )
+    changes = ([(c, "added", "➕") for c in picked if c not in listed]
+               + [(c, "removed", "🗑") for c in listed if c not in picked])
+    if not changes:
+        return
+    monitor.set_selected(picked + [c for c in selected if c not in options])
+    mine["shows"] = monitor.get_selected()
+    # Toasts cascade; capped so a huge bulk edit can't spawn dozens.
+    for code, verb, icon in changes[:6]:
+        flash(f"{code} {verb}", icon)
+    if len(changes) > 6:
+        flash(f"+{len(changes) - 6} more changes", "ℹ️")
+
+
 # ----------------------------------------------------------------------
 # Reusable confirmation modal (SweetAlert-style) for destructive actions
 # ----------------------------------------------------------------------
@@ -155,7 +200,9 @@ def request_confirm(flag_key: str, value=True) -> None:
     st.rerun()
 
 
-@st.dialog("⚠️ Please confirm")
+# Not dismissible (✕, Esc): that would leave the flag set, and the dialog
+# would come back on the next page.
+@st.dialog("⚠️ Please confirm", dismissible=False)
 def confirm_action(message: str, detail: str = "", on_confirm=None,
                    clear_key: Optional[str] = None,
                    confirm_label: str = "✅ Yes, proceed",
@@ -276,7 +323,7 @@ def _alert_watch() -> None:
 
 
 # ----------------------------------------------------------------------
-# Shared sidebar control panel (rendered once from streamlit_app.py, under the nav)
+# Shared sidebar control panel (rendered once from ui.py, under the nav)
 # ----------------------------------------------------------------------
 def render_sidebar(monitor: MarketMonitor) -> None:
     cfg = monitor.cfg
