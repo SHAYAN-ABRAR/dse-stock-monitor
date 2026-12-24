@@ -25,9 +25,12 @@ _reader = st.components.v2.component("dse_reader", js=f"""
 const KEY = "{STORAGE_KEY}";
 let answered;
 """ + """
-export default ({ data, setTriggerValue }) => {
+export default ({ data, setStateValue, setTriggerValue }) => {
+  // As state, not as an event: Streamlit drops an event if a run of the page
+  // ends just when it is sent, and the server would wait for this one forever.
+  const answer = (saved) => setStateValue("answer", { visit: data.visit, saved });
   window.onstorage = (event) => {      // another tab has saved something
-    if (event.key === KEY && event.newValue) setTriggerValue("saved", event.newValue);
+    if (event.key === KEY && event.newValue) answer(event.newValue);
   };
   document.onclick = (event) => {
     const link = event.target.closest(".stock-row")?.querySelector(".stock-link");
@@ -44,7 +47,7 @@ export default ({ data, setTriggerValue }) => {
     localStorage.setItem(KEY, found);  // reading can work where saving doesn't
     saved = found;
   } catch {}
-  setTriggerValue("saved", saved);
+  answer(saved);
 };
 """)
 
@@ -66,12 +69,14 @@ export default ({ data }) => {
 
 
 def read(visit: str) -> Tuple[Optional[str], Optional[str]]:
-    """(what the browser has saved, code of the stock link just clicked),
-    each None unless it is news. The browser answers once per ``visit``, by
-    starting another run; the answer is "blocked" where it can't save."""
+    """(what the browser had saved when it was last asked or told, code of
+    the stock link just clicked). The browser answers once per ``visit``, by
+    starting another run: None until then, "blocked" where it can't save."""
     news = _reader(key="device_reader", data={"visit": visit},
-                   on_saved_change=lambda: None, on_stock_change=lambda: None)
-    return news.saved, news.stock
+                   on_answer_change=lambda: None, on_stock_change=lambda: None)
+    answer = news.answer or {}
+    return (answer["saved"] if answer.get("visit") == visit else None,
+            news.stock)
 
 
 def save(user: UserData) -> None:

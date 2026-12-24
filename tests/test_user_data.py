@@ -9,8 +9,12 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
+import runtime  # noqa: E402
+from components import device  # noqa: E402
 from user_data import UserData  # noqa: E402
 
 
@@ -151,6 +155,33 @@ class Dashboard(unittest.TestCase):
     def test_watchlist_stocks_are_recorded_too(self):
         self.user.watchlists["Pharma"] = ["ACI", "GP"]
         self.assertEqual(self.user.tracked_codes(), {"GP", "EBL", "ACI"})
+
+
+class BrowserAnswers(unittest.TestCase):
+    def read(self, **answer):
+        news = SimpleNamespace(answer=answer or None, stock=None)
+        with mock.patch("components.device._reader", return_value=news):
+            return device.read("this visit")[0]
+
+    def test_what_it_has_saved(self):
+        self.assertIsNone(self.read())
+        self.assertEqual(self.read(visit="this visit", saved="{}"), "{}")
+
+    def test_an_answer_from_before_a_reconnection_does_not_count(self):
+        # The browser repeats its last answer to a new server. Taken for the
+        # current one, it would bring back what was saved much earlier.
+        self.assertIsNone(self.read(visit="earlier visit", saved="{}"))
+
+    def test_a_lost_answer_is_asked_for_again(self):
+        page = {"_visit": "this visit"}  # empty as long as the server waits
+        with mock.patch.object(runtime.st, "session_state", page), \
+                mock.patch.object(runtime.st, "rerun") as rerun:
+            timer = runtime._ask_again.__wrapped__
+            timer()  # at first the answer is still on its way
+            rerun.assert_not_called()
+            timer()
+            rerun.assert_called_once_with()
+        self.assertNotIn("_visit", page)  # the browser answers each visit once
 
 
 if __name__ == "__main__":

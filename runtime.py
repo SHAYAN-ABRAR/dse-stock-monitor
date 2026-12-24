@@ -58,9 +58,10 @@ def load_user() -> UserData:
     with st.container(key="device"):
         saved, stock = device.read(
             st.session_state.setdefault("_visit", uuid4().hex))
-    if "_user" not in st.session_state:
-        if saved is None:
+        if saved is None and "_user" not in st.session_state:
+            _ask_again()
             st.stop()
+    if "_user" not in st.session_state:
         st.session_state["_user"] = UserData(
             saved, refresh_seconds=get_monitor().cfg.refresh_interval_seconds)
         st.session_state["_saving"] = saved != "blocked"
@@ -70,6 +71,17 @@ def load_user() -> UserData:
     if stock:
         open_stock(stock)
     return get_user()
+
+
+@st.fragment(run_every="2s")
+def _ask_again() -> None:
+    """The page would stay empty if the browser's answer got lost. It can:
+    Streamlit runs only a part of the page if that part's timer goes off while
+    a run of the whole page is waiting to start."""
+    if st.session_state.pop("_asked", False):
+        del st.session_state["_visit"]  # the browser answers each visit once
+        st.rerun()
+    st.session_state["_asked"] = True
 
 
 def get_user() -> UserData:
