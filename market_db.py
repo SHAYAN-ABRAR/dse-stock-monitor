@@ -8,8 +8,9 @@ Tables
     price_history   : time series, recorded only for TRACKED stocks
     alert_rules     : user-configured price alerts
     alerts          : log of every alert that fired (sent or failed)
-    watchlists      : named groups of trading codes
-    app_state       : key/value store (selected stocks, etc.)
+
+Times are in Asia/Dhaka: the server's own clock runs on UTC. What a visitor
+selects isn't stored here but in their browser (see user_data.py).
 
 All methods are thread-safe: the monitor writes from a background thread
 while Streamlit reads from the UI thread. A short-lived connection per
@@ -18,7 +19,6 @@ operation keeps SQLite happy across threads.
 
 from __future__ import annotations
 
-import json
 import logging
 import sqlite3
 import threading
@@ -30,6 +30,7 @@ import pandas as pd
 
 from config import AppConfig
 from market import StockQuote
+from utils import now_dhaka
 
 logger = logging.getLogger(__name__)
 
@@ -108,18 +109,6 @@ class MarketRepository:
                     sent        INTEGER NOT NULL,
                     error       TEXT
                 );
-
-                CREATE TABLE IF NOT EXISTS watchlists (
-                    name        TEXT PRIMARY KEY,
-                    codes       TEXT NOT NULL,     -- JSON array
-                    created_at  TEXT,
-                    updated_at  TEXT
-                );
-
-                CREATE TABLE IF NOT EXISTS app_state (
-                    key   TEXT PRIMARY KEY,
-                    value TEXT
-                );
                 """
             )
             conn.commit()
@@ -128,7 +117,7 @@ class MarketRepository:
     # Market snapshot (latest state for every stock)
     # ==================================================================
     def upsert_snapshot(self, quotes: Iterable[StockQuote]) -> None:
-        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ts = now_dhaka(self.cfg).strftime("%Y-%m-%d %H:%M:%S")
         rows = [
             (q.code, q.index, q.ltp, q.high, q.low, q.close, q.ycp,
              q.change, q.change_pct, q.trades, q.value_mn, q.volume,
@@ -173,7 +162,7 @@ class MarketRepository:
     # Price history (tracked stocks only)
     # ==================================================================
     def insert_history(self, quotes: Iterable[StockQuote]) -> None:
-        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ts = now_dhaka(self.cfg).strftime("%Y-%m-%d %H:%M:%S")
         rows = [
             (q.code, ts, q.ltp, q.change, q.change_pct, q.volume,
              q.value_mn, q.trades)
@@ -208,97 +197,8 @@ class MarketRepository:
             logger.error("get_history failed: %s", exc)
             return pd.DataFrame()
 
-    def history_points(self, code: str) -> int:
-        try:
-            with self._lock, self._connect() as conn:
-                cur = conn.execute(
-                    "SELECT COUNT(*) FROM price_history WHERE code = ?",
-                    (code.upper(),),
-                )
-                return int(cur.fetchone()[0])
-        except sqlite3.Error:
-            return 0
-
-    def count_band_hits(self, code: str, low: Optional[float],
-                        high: Optional[float],
-                        since: Optional[str] = None) -> int:
-        """How many times the recorded LTP *entered* the ``[low, high]`` band.
-
-        A "hit" is a transition from outside the band to inside it, so a
-        price that lingers inside the band still counts as a single hit.
-        This makes the number meaningful regardless of how often the market
-        is polled. Counts across the stock's whole recorded price history
-        (optionally only rows at/after ``since``).
-        """
-        if low is None or high is None:
-            return 0
-        lo, hi = (low, high) if low <= high else (high, low)
-        sql = "SELECT ltp FROM price_history WHERE code = ? AND ltp IS NOT NULL"
-        params: List[Any] = [code.upper()]
-        if since:
-            sql += " AND ts >= ?"
-            params.append(since)
-        sql += " ORDER BY id ASC"
-        try:
-            with self._lock, self._connect() as conn:
-                rows = conn.execute(sql, params).fetchall()
-        except sqlite3.Error as exc:
-            logger.error("count_band_hits failed: %s", exc)
-            return 0
-        hits = 0
-        prev_in = False
-        for (ltp,) in rows:
-            in_band = lo <= ltp <= hi
-            if in_band and not prev_in:
-                hits += 1
-            prev_in = in_band
-        return hits
-
-    def count_condition_hits(self, code: str, condition: str,
-                             low: Optional[float], high: Optional[float],
-                             since: Optional[str] = None) -> int:
-        """How many times the recorded LTP *entered* the satisfied state for
-        a price condition (``above``/``below``/``range``/``outside``).
-
-        Like :meth:`count_band_hits`, a "hit" is a transition from unsatisfied
-        to satisfied, so a price that lingers in the satisfied zone still
-        counts once. Counts across the stock's whole recorded history
-        (optionally only rows at/after ``since``).
-        """
-        def satisfied(ltp: float) -> bool:
-            if condition == "above":
-                return low is not None and ltp >= low
-            if condition == "below":
-                return high is not None and ltp <= high
-            if condition == "outside":
-                return (low is not None and high is not None
-                        and (ltp < low or ltp > high))
-            # "range" (default): inside the band
-            return low is not None and high is not None and low <= ltp <= high
-
-        sql = "SELECT ltp FROM price_history WHERE code = ? AND ltp IS NOT NULL"
-        params: List[Any] = [code.upper()]
-        if since:
-            sql += " AND ts >= ?"
-            params.append(since)
-        sql += " ORDER BY id ASC"
-        try:
-            with self._lock, self._connect() as conn:
-                rows = conn.execute(sql, params).fetchall()
-        except sqlite3.Error as exc:
-            logger.error("count_condition_hits failed: %s", exc)
-            return 0
-        hits = 0
-        prev_in = False
-        for (ltp,) in rows:
-            now_in = satisfied(ltp)
-            if now_in and not prev_in:
-                hits += 1
-            prev_in = now_in
-        return hits
-
     def prune_history(self, retention_days: int) -> None:
-        cutoff = (datetime.now() - timedelta(days=retention_days)).strftime(
+        cutoff = (now_dhaka(self.cfg) - timedelta(days=retention_days)).strftime(
             "%Y-%m-%d %H:%M:%S"
         )
         try:
@@ -314,7 +214,7 @@ class MarketRepository:
     def add_rule(self, code: str, condition: str, min_price: Optional[float],
                  max_price: Optional[float], cooldown_sec: int = 600,
                  note: str = "") -> int:
-        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ts = now_dhaka(self.cfg).strftime("%Y-%m-%d %H:%M:%S")
         try:
             with self._lock, self._connect() as conn:
                 cur = conn.execute(
@@ -382,7 +282,7 @@ class MarketRepository:
     def log_alert(self, code: str, rule_id: Optional[int], alert_type: str,
                   price: Optional[float], message: str, sent: bool,
                   error: str = "") -> None:
-        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        ts = now_dhaka(self.cfg).strftime("%Y-%m-%d %H:%M:%S")
         try:
             with self._lock, self._connect() as conn:
                 conn.execute(
@@ -419,79 +319,6 @@ class MarketRepository:
                 return int(cur.fetchone()[0])
         except sqlite3.Error:
             return 0
-
-    # ==================================================================
-    # Watchlists
-    # ==================================================================
-    def save_watchlist(self, name: str, codes: List[str]) -> None:
-        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        payload = json.dumps([c.upper() for c in codes])
-        try:
-            with self._lock, self._connect() as conn:
-                conn.execute(
-                    """
-                    INSERT INTO watchlists (name, codes, created_at, updated_at)
-                    VALUES (?,?,?,?)
-                    ON CONFLICT(name) DO UPDATE SET
-                        codes=excluded.codes, updated_at=excluded.updated_at
-                    """,
-                    (name.strip(), payload, ts, ts),
-                )
-                conn.commit()
-        except sqlite3.Error as exc:
-            logger.error("save_watchlist failed: %s", exc)
-
-    def get_watchlists(self) -> Dict[str, List[str]]:
-        try:
-            with self._lock, self._connect() as conn:
-                rows = conn.execute(
-                    "SELECT name, codes FROM watchlists ORDER BY name ASC"
-                ).fetchall()
-            out: Dict[str, List[str]] = {}
-            for name, codes in rows:
-                try:
-                    out[name] = list(json.loads(codes))
-                except json.JSONDecodeError:
-                    out[name] = []
-            return out
-        except sqlite3.Error as exc:
-            logger.error("get_watchlists failed: %s", exc)
-            return {}
-
-    def delete_watchlist(self, name: str) -> None:
-        try:
-            with self._lock, self._connect() as conn:
-                conn.execute("DELETE FROM watchlists WHERE name = ?", (name,))
-                conn.commit()
-        except sqlite3.Error as exc:
-            logger.error("delete_watchlist failed: %s", exc)
-
-    # ==================================================================
-    # Key/value app state (selected stocks, etc.)
-    # ==================================================================
-    def set_state(self, key: str, value: Any) -> None:
-        try:
-            with self._lock, self._connect() as conn:
-                conn.execute(
-                    "INSERT INTO app_state (key, value) VALUES (?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (key, json.dumps(value)),
-                )
-                conn.commit()
-        except sqlite3.Error as exc:
-            logger.error("set_state failed: %s", exc)
-
-    def get_state(self, key: str, default: Any = None) -> Any:
-        try:
-            with self._lock, self._connect() as conn:
-                row = conn.execute(
-                    "SELECT value FROM app_state WHERE key = ?", (key,)
-                ).fetchone()
-            if row is None:
-                return default
-            return json.loads(row[0])
-        except (sqlite3.Error, json.JSONDecodeError):
-            return default
 
     # ==================================================================
     def stats(self) -> Dict[str, int]:

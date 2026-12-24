@@ -16,7 +16,7 @@ import pandas as pd
 import streamlit as st
 
 from market_monitor import rule_condition_text, rule_matches
-from runtime import (confirm_action, flash, get_monitor, hero, pill,
+from runtime import (confirm_action, flash, get_monitor, get_user, hero, pill,
                      request_confirm)
 from utils import fmt_money
 
@@ -26,18 +26,14 @@ hero("Alerts",
      "Set price-threshold rules · get instant WhatsApp notifications when they fire")
 
 quotes = monitor.all_quotes()
-if not quotes:
-    st.warning("Market data is still loading — use **⚡ Refresh now** in the sidebar.")
-    st.stop()
-
 idx_map = {q.code: q.index for q in quotes}
 all_codes = sorted(idx_map, key=lambda c: idx_map[c])
 
 if not monitor.notifier.ready:
     st.markdown(
         '<div class="error-banner">⚠️ WhatsApp is not configured yet — rules will '
-        'still trigger and be logged, but no message can be sent. Open '
-        '<b>Settings</b> to add your Twilio credentials.</div>',
+        'still trigger and be logged, but no message can be sent. The '
+        'server needs the four Twilio values of <b>.env.example</b>.</div>',
         unsafe_allow_html=True)
 
 # ======================================================================
@@ -90,7 +86,8 @@ with st.container(border=True):
         monitor.repo.add_rule(code, condition, min_price, max_price,
                               cooldown_sec=int(cooldown) * 60, note=note.strip())
         # Tracking the stock ensures its history + rule are evaluated.
-        monitor.add_selected(code)
+        user = get_user()
+        user.select(user.selected + [code])
         flash(f"Alert created for {code}", "🔔")
         st.rerun()
 

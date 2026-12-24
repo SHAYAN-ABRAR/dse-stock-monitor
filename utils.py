@@ -85,6 +85,16 @@ def fmt_ts(dt: datetime | None) -> str:
     return dt.strftime(DHAKA_FMT) if dt else "—"
 
 
+def fmt_time(dt: datetime) -> str:
+    """'3:10 PM'"""
+    return dt.strftime("%I:%M %p").lstrip("0")
+
+
+def fmt_day(dt: datetime) -> str:
+    """'Wed 23 Dec 2026'"""
+    return f"{dt:%a} {dt.day} {dt:%b %Y}"
+
+
 def normalize_whatsapp_number(raw: str) -> str:
     """
     Convert any common way of writing a number to international format

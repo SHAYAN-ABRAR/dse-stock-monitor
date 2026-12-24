@@ -33,13 +33,14 @@ load_dotenv(PROJECT_ROOT / ".env")
 CONFIG_JSON_PATH = PROJECT_ROOT / "config.json"
 
 # Vercel's code directory is read-only; /tmp is its only writable place.
-# shortcut: /tmp lives only as long as one Vercel instance (data resets after
-# idle time), move to a hosted database when watchlists/alerts must persist.
+# shortcut: /tmp lives only as long as one Vercel instance: recorded prices and
+# alert rules are lost after idle time (a visitor's own data is safe in their
+# browser), move to a hosted database when these must persist.
 DATA_DIR = Path("/tmp") if os.getenv("VERCEL") else PROJECT_ROOT
 
-# Settings changed from the dashboard at runtime (e.g. the recipient
-# WhatsApp number) are persisted here and applied with HIGHEST
-# precedence on startup -- they survive restarts and beat .env values.
+# Settings changed at runtime in earlier versions (scheduler.py still
+# does), applied with HIGHEST precedence on startup: they beat .env values.
+# Now a visitor's changes are kept in their browser, see user_data.py.
 USER_SETTINGS_PATH = DATA_DIR / "user_settings.json"
 
 

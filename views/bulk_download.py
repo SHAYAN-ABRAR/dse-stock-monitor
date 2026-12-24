@@ -17,7 +17,8 @@ scrollable checkbox grid — so the Download button never has to be
 scrolled to. Reports are fetched concurrently but gently, by a BulkJob in
 its own thread: using the page (or a dropped connection) can't stop it.
 Once a file is saved its stocks are unticked and marked ✓, so the next
-file holds only new ones.
+file holds only new ones. Ticks and ✓ marks are part of the visitor's own
+data: they are still there at the next visit.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import streamlit as st
 from company import (BULK_MAX_WORKERS, BulkJob, reports_to_csv_bytes,
                      reports_to_excel_bytes, reports_to_flat_csv_bytes)
 from components.search_box import search_box
-from runtime import get_monitor, hero
+from runtime import get_monitor, get_user, hero
 from utils import now_dhaka
 
 # The three export formats. "flat" is one machine-parsable table (for
@@ -42,6 +43,7 @@ FMT_STEM = {"flat": "DSE_bulk_data", "csv": "DSE_bulk_report",
             "xlsx": "DSE_bulk_report"}
 
 monitor = get_monitor()
+user = get_user()
 
 hero("Bulk Report Download",
      "Every table + 2-year graphs per stock · pick any set, or ☑ Select all "
@@ -49,21 +51,15 @@ hero("Bulk Report Download",
      "CSV report, or Excel")
 
 quotes = monitor.all_quotes()
-if not quotes:
-    st.warning("Market data is still loading — use **⚡ Refresh now** in the "
-               "sidebar.")
-    st.stop()
-
 all_codes = [q.code for q in quotes]
 
-# The selection lives in ONE session set (not in the checkbox widgets):
-# Streamlit drops a widget's state the moment it isn't rendered, and the
-# search box hides most checkboxes most of the time.
-sel: set = st.session_state.setdefault("bulkdl_sel", set())
+# The selection lives in ONE set (not in the checkbox widgets): Streamlit
+# drops a widget's state the moment it isn't rendered, and the search box
+# hides most checkboxes most of the time.
+sel = user.bulk_ticked
 sel.intersection_update(all_codes)  # drop codes no longer listed
 
-# Stocks already saved to a file during this visit.
-downloaded: set = st.session_state.setdefault("bulkdl_downloaded", set())
+downloaded = user.bulk_downloaded   # {code: day it was saved to a file}
 
 # The latest export: its BulkJob, format, file stamp and whether it was
 # saved. Stays until it's discarded or the next export starts.
@@ -72,7 +68,9 @@ building = job is not None and not job["run"].finished
 
 
 def _box_key(code: str) -> str:
-    return f"bulkdl_cb_{st.session_state.get('_bulkdl_boxes', 0)}_{code}"
+    # New boxes also when another tab has changed the ticks.
+    return (f"bulkdl_cb_{user.generation}"
+            f"_{st.session_state.get('_bulkdl_boxes', 0)}_{code}")
 
 
 def _read_boxes() -> None:
@@ -116,7 +114,8 @@ def _job_saved() -> None:
     ticked, so the next Download picks them up again."""
     job["saved"] = True
     _tick(job["run"].fetched, False)
-    downloaded.update(job["run"].fetched)
+    today = f"{now_dhaka(monitor.cfg):%Y-%m-%d}"
+    downloaded.update(dict.fromkeys(job["run"].fetched, today))
 
 
 def _tick_downloaded() -> None:

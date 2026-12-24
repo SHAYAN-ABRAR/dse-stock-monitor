@@ -26,8 +26,8 @@ import json
 
 import streamlit as st
 
-from components.cards import (card_display_name, condition_label,
-                              condition_satisfied)
+from components.cards import card_display_name, condition_label
+from user_data import UserData, condition_satisfied
 
 # ---- session_state keys ----
 _PREV_KEY = "_alert_prev"        # "CODE|condition" -> {"sig": str, "sat": bool}
@@ -165,7 +165,7 @@ def _bounds_sig(bounds: dict) -> str:
     return f'{bounds.get("condition", "range")}|{bounds.get("low")}|{bounds.get("high")}'
 
 
-def check_and_chime(monitor) -> None:
+def check_and_chime(monitor, user: UserData) -> None:
     """Detect newly-satisfied price conditions, then chime + toast for them.
 
     Self-seeding and transition-based: every tracked (stock, condition) pair
@@ -175,7 +175,7 @@ def check_and_chime(monitor) -> None:
     independently. The first time a condition is seen — including right
     after it's (re)configured — it seeds silently, so opening the tab on an
     already-satisfied stock, or changing a target, never self-triggers.
-    Called from the shared sidebar, so it runs on every page: alerts fire
+    Called from runtime.background(), so it runs on every page: alerts fire
     wherever the tab is, as long as it's open.
 
     Stocks whose card 🔔 bell is muted are skipped entirely; for everything
@@ -184,16 +184,15 @@ def check_and_chime(monitor) -> None:
     prev = st.session_state.setdefault(_PREV_KEY, {})
     fired = []
     seen = set()
-    copies = monitor.get_card_copies()
-    for code in monitor.get_selected():
+    for code in user.selected:
         q = monitor.get_quote(code)
         ltp = q.ltp if q is not None else None
         # Every card of the stock watches independently: the mother card
         # (slot = code) and each duplicate (slot = "CODE#n").
-        for slot in [code] + [f"{code}#{n}" for n in copies.get(code, [])]:
-            if monitor.is_bell_muted(slot):
+        for slot in [code] + [f"{code}#{n}" for n in user.copies.get(code, [])]:
+            if slot in user.muted:
                 continue                     # bell off: no notifications at all
-            for entry in monitor.get_price_conditions(slot):
+            for entry in user.conditions.get(slot, []):
                 cond = entry.get("condition", "range")
                 key = f"{slot}|{cond}"
                 seen.add(key)

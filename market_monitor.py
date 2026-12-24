@@ -4,13 +4,17 @@ market_monitor.py
 Background monitoring engine for the whole DSE market.
 
 A single daemon thread keeps an in-memory cache of every stock fresh by
-scraping the latest-share-price page on a cadence. For the subset of
-TRACKED stocks (selected on the dashboard + every watchlist member +
-every stock with an enabled alert rule) it additionally:
+scraping the latest-share-price page on a cadence. While the market is
+open it additionally
 
-    * appends a row to ``price_history`` (for charts / trend analysis),
-    * runs the lightweight AI anomaly analyzer, and
-    * evaluates the user's alert rules and fires WhatsApp notifications.
+    * counts the hits of every open page's price conditions,
+    * appends TRACKED stocks (somebody's dashboard or watchlist, or an
+      enabled alert rule) to ``price_history`` for today's chart,
+    * runs the lightweight AI anomaly analyzer on them, and
+    * evaluates the alert rules and fires WhatsApp notifications.
+
+What a visitor selects is not kept here but in their browser: see
+user_data.py.
 
 The engine is created once per Streamlit server process (cached via
 ``st.cache_resource`` in runtime.py) and survives page reruns. All shared
@@ -21,21 +25,23 @@ from __future__ import annotations
 
 import logging
 import threading
+import weakref
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from ai_analyzer import AnalysisResult, PriceAnalyzer
-from config import AppConfig, save_user_setting
+from config import AppConfig
 from market import MarketScraper, StockQuote
 from market_db import MarketRepository
 from notifier import WhatsAppNotifier
-from utils import DHAKA_FMT, is_trading_hours, now_dhaka
+from user_data import UserData
+from utils import DHAKA_FMT, is_trading_hours, now_dhaka, parse_hhmm
 
 logger = logging.getLogger(__name__)
 
-# Canonical display order for a stock's tracked price conditions.
-_COND_ORDER = {"above": 0, "below": 1, "range": 2, "outside": 3}
+# How long after the opening DSE's page may still show the previous day.
+OPENING_GRACE = timedelta(minutes=15)
 
 
 # ----------------------------------------------------------------------
@@ -77,9 +83,6 @@ def rule_matches(rule: Dict[str, Any], ltp: Optional[float]) -> bool:
 class MarketState:
     """Mutable shared state between the monitor thread and the UI."""
 
-    running: bool = True
-    in_trading_hours: bool = False
-    trading_hours_reason: str = ""
     last_refresh_time: Optional[datetime] = None
     last_refresh_success: Optional[bool] = None
     last_error: str = ""
@@ -102,11 +105,16 @@ class MarketMonitor:
         self._analyzers: Dict[str, PriceAnalyzer] = {}
         self._ai_results: Dict[str, AnalysisResult] = {}
 
-        self._state = MarketState(
-            running=bool(self.repo.get_state("running", True))
-        )
+        self.prices_from: Optional[datetime] = None  # as DSE's page says
+        self.no_trades_yet = False  # that page has a new day, but no prices
+
+        # The data of everybody who has the site open; that of a closed page
+        # drops out by itself.
+        self._users: weakref.WeakSet[UserData] = weakref.WeakSet()
+
+        self._state = MarketState()
         self._lock = threading.Lock()
-        self._refresh_lock = threading.Lock()
+        self._refresh_lock = threading.RLock()
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -130,7 +138,7 @@ class MarketMonitor:
             return len(self._market) > 0
 
     def search(self, query: str, limit: int = 50) -> List[StockQuote]:
-        """Filter the market by code / index / (heuristic) sector."""
+        """Filter the market by code / index / sector."""
         q = query.strip().lower()
         quotes = self.all_quotes()
         if not q:
@@ -147,276 +155,48 @@ class MarketMonitor:
         with self._market_lock:
             return self._ai_results.get(code.upper())
 
-    def ensure_loaded(self, force: bool = False) -> None:
-        """Block until the market cache has data (synchronous first load)."""
-        if self.market_ready() and not force:
-            return
-        self._refresh(record=False)
+    def ensure_loaded(self) -> None:
+        """Block until the first load, usually under way already, is done.
+        If it failed, the thread goes on trying, without anybody waiting."""
+        with self._refresh_lock:
+            if self._state.last_refresh_time is None:
+                self._refresh()
 
-    # ==================================================================
-    # Tracked stocks  =  selected ∪ watchlists ∪ enabled-rule codes
-    # ==================================================================
-    def get_selected(self) -> List[str]:
-        return [c.upper() for c in self.repo.get_state("selected_codes", [])]
-
-    def set_selected(self, codes: List[str]) -> None:
-        clean = []
-        for c in codes:
-            cu = c.upper()
-            if cu not in clean:
-                clean.append(cu)
-        self.repo.set_state("selected_codes", clean)
-        self._wake_event.set()
-
-    def add_selected(self, code: str) -> None:
-        codes = self.get_selected()
-        if code.upper() not in codes:
-            codes.append(code.upper())
-            self.set_selected(codes)
-
-    def remove_selected(self, code: str) -> None:
-        codes = [c for c in self.get_selected() if c != code.upper()]
-        self.set_selected(codes)
-
-    def tracked_codes(self) -> List[str]:
-        codes: set[str] = set(self.get_selected())
-        for members in self.repo.get_watchlists().values():
-            codes.update(c.upper() for c in members)
-        for rule in self.repo.get_rules(enabled_only=True):
-            codes.add(str(rule["code"]).upper())
-        return sorted(codes)
-
-    # ==================================================================
-    # Per-stock LTP conditions (dashboard card: condition setter + counters)
-    # ==================================================================
-    def get_all_price_bounds(self) -> Dict[str, Any]:
-        raw = self.repo.get_state("price_bounds", {}) or {}
-        return raw if isinstance(raw, dict) else {}
-
-    def get_price_conditions(self, code: str) -> List[Dict[str, Any]]:
-        """Return every tracked price condition for a stock (possibly none).
-
-        Each entry is ``{"condition", "low", "high", "set_at"}`` with
-        ``low``/``high`` possibly None for single-threshold conditions.
-        A legacy pre-multi-condition value (a single dict) is served as a
-        one-item list. Entries come back in canonical above → below →
-        range → outside order for stable display.
-        """
-        raw = self.get_all_price_bounds().get(code.upper())
-        if not raw:
-            return []
-        entries = raw if isinstance(raw, list) else [raw]
-        return sorted(
-            (e for e in entries if isinstance(e, dict)),
-            key=lambda e: _COND_ORDER.get(e.get("condition", "range"), 9),
-        )
-
-    def set_price_conditions(
-        self, code: str,
-        entries: List[Tuple[str, Optional[float], Optional[float]]],
-    ) -> None:
-        """Replace a stock's full set of tracked price conditions.
-
-        ``entries`` holds ``(condition, low, high)`` tuples — one per tracked
-        condition (``above``/``below``/``range``/``outside``, mirroring the
-        alert rules; duplicates of a condition are ignored). Single-threshold
-        conditions store only the bound they use (``above`` → ``low``;
-        ``below`` → ``high``); band conditions store a normalised
-        ``low`` ≤ ``high`` pair. An empty list clears the stock entirely.
-        """
-        ts = now_dhaka(self.cfg).strftime(DHAKA_FMT)
-        saved: List[Dict[str, Any]] = []
-        seen: set[str] = set()
-        for condition, low, high in entries:
-            if condition in seen:
-                continue
-            seen.add(condition)
-            entry: Dict[str, Any] = {"condition": condition, "set_at": ts}
-            if condition == "above":
-                entry["low"], entry["high"] = round(float(low), 4), None
-            elif condition == "below":
-                entry["low"], entry["high"] = None, round(float(high), 4)
-            else:  # range / outside — keep a normalised band
-                lo, hi = (low, high) if low <= high else (high, low)
-                entry["low"], entry["high"] = round(float(lo), 4), round(float(hi), 4)
-            saved.append(entry)
-
-        bounds = self.get_all_price_bounds()
-        if saved:
-            bounds[code.upper()] = saved
-            self.repo.set_state("price_bounds", bounds)
-            # Tracking the stock guarantees its price history keeps
-            # accumulating so the hit counters stay accurate going forward.
-            # (``code`` may be a duplicate-card slot like "ACFL#2" — the
-            # tracked stock is always the base code.)
-            self.add_selected(code.split("#", 1)[0])
-        elif bounds.pop(code.upper(), None) is not None:
-            self.repo.set_state("price_bounds", bounds)
-
-    def clear_price_bounds(self, code: str) -> None:
-        bounds = self.get_all_price_bounds()
-        if bounds.pop(code.upper(), None) is not None:
-            self.repo.set_state("price_bounds", bounds)
-
-    # ==================================================================
-    # Duplicate dashboard cards ("card copies"): the same stock shown on
-    # several cards, each with its OWN conditions + bell, to observe
-    # different parameter sets side by side. The original ("mother") card
-    # stores its settings under the plain code; copy n under "CODE#n".
-    # ==================================================================
-    def get_card_copies(self) -> Dict[str, List[int]]:
-        """Map of code -> sorted duplicate ids, e.g. ``{"ACFL": [2, 3]}``."""
-        raw = self.repo.get_state("card_copies", {}) or {}
-        if not isinstance(raw, dict):
-            return {}
-        out: Dict[str, List[int]] = {}
-        for code, ids in raw.items():
-            if not isinstance(ids, list):
-                continue
-            clean = sorted({int(i) for i in ids
-                            if isinstance(i, int) or str(i).isdigit()})
-            if clean:
-                out[str(code).upper()] = clean
-        return out
-
-    def add_card_copy(self, source_slot: str) -> str:
-        """Add a duplicate card of ``source_slot``'s stock; return its slot.
-
-        The copy starts with a snapshot of the SOURCE card's conditions —
-        edit them freely afterwards, the source card is never affected.
-        """
-        base = source_slot.split("#", 1)[0].upper()
-        copies = self.get_card_copies()
-        ids = copies.get(base, [])
-        new_id = (max(ids) + 1) if ids else 2
-        copies[base] = ids + [new_id]
-        self.repo.set_state("card_copies", copies)
-        new_slot = f"{base}#{new_id}"
-        src = self.get_price_conditions(source_slot)
-        if src:
-            bounds = self.get_all_price_bounds()
-            bounds[new_slot] = [dict(e) for e in src]
-            self.repo.set_state("price_bounds", bounds)
-        return new_slot
-
-    def remove_card_copy(self, slot: str) -> None:
-        """Remove one duplicate card and every setting stored under it."""
-        base, _, num = slot.upper().partition("#")
-        if not num:
-            return          # mother cards go through remove_dashboard_stock
-        copies = self.get_card_copies()
-        ids = [i for i in copies.get(base, []) if str(i) != num]
-        if ids:
-            copies[base] = ids
-        else:
-            copies.pop(base, None)
-        self.repo.set_state("card_copies", copies)
-        self.clear_price_bounds(slot)
-        self.set_bell_muted(slot, False)
-
-    def remove_dashboard_stock(self, code: str) -> None:
-        """Remove a stock from the dashboard along with its duplicate cards.
-
-        The mother card's conditions and recorded history are kept (so
-        re-adding the stock restores them); duplicates are UI constructs,
-        so their settings are deleted with them.
-        """
-        base = code.upper()
-        copies = self.get_card_copies()
-        for n in copies.pop(base, []):
-            slot = f"{base}#{n}"
-            self.clear_price_bounds(slot)
-            self.set_bell_muted(slot, False)
-        self.repo.set_state("card_copies", copies)
-        self.remove_selected(base)
-
-    # ==================================================================
-    # Per-stock notification bells (YouTube-style 🔔 on each card).
-    # A bell is ON by default; muting a stock silences its chime, toast
-    # and tab flash without touching its conditions or hit counters.
-    # ==================================================================
-    def get_bell_muted_codes(self) -> List[str]:
-        raw = self.repo.get_state("bell_muted_codes", []) or []
-        return [str(c).upper() for c in raw] if isinstance(raw, list) else []
-
-    def is_bell_muted(self, code: str) -> bool:
-        return code.upper() in self.get_bell_muted_codes()
-
-    def set_bell_muted(self, code: str, muted: bool) -> None:
-        cur = set(self.get_bell_muted_codes())
-        if muted:
-            cur.add(code.upper())
-        else:
-            cur.discard(code.upper())
-        self.repo.set_state("bell_muted_codes", sorted(cur))
-
-    def band_hits(self, code: str, low: float, high: float) -> int:
-        """How many times the recorded LTP has entered the [low, high] band."""
-        return self.repo.count_band_hits(code, low, high)
-
-    def condition_hits(self, code: str, condition: str,
-                       low: Optional[float], high: Optional[float]) -> int:
-        """How many times the recorded LTP has satisfied a price condition."""
-        return self.repo.count_condition_hits(code, condition, low, high)
+    def market_status(self) -> Tuple[bool, str]:
+        """(open?, why): by the clock, and by DSE's page, which goes on
+        showing the last trading day on a public holiday."""
+        open_now, reason = is_trading_hours(self.cfg)
+        now = now_dhaka(self.cfg)
+        opened = datetime.combine(now, parse_hhmm(self.cfg.trading_start),
+                                  now.tzinfo)
+        if open_now and now - opened > OPENING_GRACE and (
+                self.no_trades_yet or (self.prices_from and
+                                       self.prices_from.date() < now.date())):
+            return False, "No new prices on DSE today (public holiday?)"
+        return open_now, reason
 
     # ==================================================================
     # Control API
     # ==================================================================
-    def start(self) -> None:
+    def add_user(self, user: UserData) -> None:
+        """Record this visitor's stocks and count their hits from now on."""
         with self._lock:
-            self._state.running = True
-            self._state.consecutive_errors = 0
-        self.repo.set_state("running", True)
-        self._ensure_thread()
-        self._wake_event.set()
-        logger.info("Market monitoring STARTED")
+            self._users.add(user)
 
-    def stop(self) -> None:
-        with self._lock:
-            self._state.running = False
-            self._state.next_refresh_at = None
-        self.repo.set_state("running", False)
-        logger.info("Market monitoring STOPPED")
+    def wake(self) -> None:
+        """Refresh now instead of at the end of the current pause."""
+        self._wake_event.set()
 
     def refresh_now(self) -> Dict[str, Any]:
-        """Force an immediate full-market refresh (records history/alerts
-        if monitoring is active). Returns a fresh snapshot."""
+        """Force an immediate full-market refresh; return a fresh snapshot."""
         logger.info("Manual market refresh triggered")
-        with self._lock:
-            record = self._state.running
-        self._refresh(record=record)
+        self._refresh()
         return self.snapshot()
-
-    def update_refresh_interval(self, seconds: int) -> None:
-        seconds = max(30, int(seconds))
-        self.cfg.refresh_interval_seconds = seconds
-        save_user_setting("refresh_interval_seconds", seconds)
-        self._wake_event.set()
-        logger.info("Refresh interval updated to %ds", seconds)
-
-    def update_recipient_number(self, number: str) -> bool:
-        self.cfg.recipient_whatsapp_number = number
-        self.notifier = WhatsAppNotifier(self.cfg)
-        save_user_setting("recipient_whatsapp_number", number)
-        return self.notifier.ready
-
-    def update_twilio_credentials(self, sid: str, token: str, sender: str) -> bool:
-        self.cfg.twilio_account_sid = sid
-        self.cfg.twilio_auth_token = token
-        self.cfg.twilio_whatsapp_number = sender
-        self.notifier = WhatsAppNotifier(self.cfg)
-        save_user_setting("twilio_account_sid", sid)
-        save_user_setting("twilio_auth_token", token)
-        save_user_setting("twilio_whatsapp_number", sender)
-        return self.notifier.ready
 
     def snapshot(self) -> Dict[str, Any]:
         with self._lock:
             s = self._state
             return {
-                "running": s.running,
-                "in_trading_hours": s.in_trading_hours,
-                "trading_hours_reason": s.trading_hours_reason,
                 "last_refresh_time": s.last_refresh_time,
                 "last_refresh_success": s.last_refresh_success,
                 "last_error": s.last_error,
@@ -438,31 +218,20 @@ class MarketMonitor:
 
     def _run_loop(self) -> None:
         logger.info("Market monitor thread started")
-        # Immediate first load so the UI has data to show.
-        try:
-            self._refresh(record=False)
-        except Exception as exc:  # pragma: no cover - defensive
-            logger.exception("Initial market load failed: %s", exc)
-
         while not self._stop_event.is_set():
-            open_now, reason = is_trading_hours(self.cfg)
-            with self._lock:
-                self._state.in_trading_hours = open_now
-                self._state.trading_hours_reason = reason
-                running = self._state.running
-
-            record = running and open_now
             try:
-                self._refresh(record=record)
+                self._refresh()
             except Exception as exc:  # absolute safety net
                 logger.exception("Refresh cycle error: %s", exc)
 
-            # Gentle cadence: full speed while the market is live, slower
-            # when it is closed (prices are static then anyway).
-            if open_now:
-                sleep_s = self.cfg.refresh_interval_seconds
-            else:
-                sleep_s = max(self.cfg.refresh_interval_seconds, 300)
+            # As often as the most impatient visitor wants while the market
+            # is live, slower when it is closed (prices are static then).
+            with self._lock:
+                sleep_s = min((u.refresh_seconds for u in self._users),
+                              default=self.cfg.refresh_interval_seconds)
+                loaded = self._state.last_refresh_success
+            if loaded and not self.market_status()[0]:
+                sleep_s = max(sleep_s, 300)
             self._sleep_interruptibly(sleep_s)
         logger.info("Market monitor thread exiting")
 
@@ -471,13 +240,13 @@ class MarketMonitor:
             self._state.next_refresh_at = (
                 now_dhaka(self.cfg) + timedelta(seconds=seconds)
             )
-        self._wake_event.clear()
         self._wake_event.wait(timeout=seconds)
+        self._wake_event.clear()
 
     # ------------------------------------------------------------------
-    def _refresh(self, record: bool) -> None:
-        """Scrape the whole market, update caches, and (optionally) record
-        history + evaluate alerts for tracked stocks."""
+    def _refresh(self) -> None:
+        """Scrape the whole market and update the caches. With new prices of
+        an open market: also count hits, record history, evaluate alerts."""
         with self._refresh_lock:
             snap = self.scraper.fetch_all()
             ts = now_dhaka(self.cfg)
@@ -493,6 +262,11 @@ class MarketMonitor:
 
             with self._market_lock:
                 self._market = {q.code: q for q in snap.quotes}
+            # From about 9:30 until the first trades, DSE's page has the new
+            # date but no prices: these are still the last closing prices.
+            self.no_trades_yet = not any(q.ltp for q in snap.quotes)
+            if not self.no_trades_yet:
+                self.prices_from = snap.as_of
             with self._lock:
                 self._state.last_refresh_time = ts
                 self._state.last_refresh_success = True
@@ -503,10 +277,21 @@ class MarketMonitor:
             # Persist the latest snapshot of the whole market (cheap upsert).
             self.repo.upsert_snapshot(snap.quotes)
 
-            if not record:
+            if (not self.market_status()[0]
+                    or (snap.as_of and snap.as_of.date() < ts.date())):
                 return
+            with self._lock:
+                visitors = list(self._users)
+            watching = [user for user in visitors if user.running]
+            if visitors and not watching:
+                return  # everybody pressed Stop
 
-            tracked = set(self.tracked_codes())
+            prices = {q.code: q.ltp for q in snap.quotes}
+            tracked = {str(rule["code"]).upper()
+                       for rule in self.repo.get_rules(enabled_only=True)}
+            for user in watching:
+                user.count_hits(prices)
+                tracked |= user.tracked_codes()
             if not tracked:
                 return
             tracked_quotes = [q for q in snap.quotes if q.code in tracked]

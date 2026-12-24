@@ -17,10 +17,8 @@ from __future__ import annotations
 import streamlit as st
 
 # ----------------------------------------------------------------------
-# Theme palettes. The dark values reproduce the original look exactly;
-# the light values are a soft, frosted daylight variant. Accent colours
-# (green/red/blue/violet/amber) are identical in both themes and stay as
-# literals in the CSS below.
+# Theme palettes. Text and accent colours are chosen for a contrast of at
+# least 4.5:1 on every background they are used on.
 # ----------------------------------------------------------------------
 _PALETTES = {
     "dark": {
@@ -33,8 +31,13 @@ _PALETTES = {
         ),
         "text": "#e8eefc",
         "text-strong": "#ffffff",
-        "text-muted": "#8ba1c9",
-        "text-faint": "#6f85ad",
+        "text-muted": "#b3c3e2",
+        "text-faint": "#a3b5d6",
+        "up": "#34d399",
+        "down": "#fca5a5",
+        "flat": "#93c5fd",
+        "amber": "#fbbf24",
+        "violet": "#c4b5fd",
         "surface": "rgba(255,255,255,0.05)",
         "surface-2": "rgba(255,255,255,0.09)",
         "surface-3": "rgba(255,255,255,0.13)",
@@ -70,8 +73,13 @@ _PALETTES = {
         ),
         "text": "#18253e",
         "text-strong": "#0a1322",
-        "text-muted": "#5b6a88",
-        "text-faint": "#8a9ab6",
+        "text-muted": "#46546f",
+        "text-faint": "#56647f",
+        "up": "#046c4e",
+        "down": "#b91c1c",
+        "flat": "#1d4ed8",
+        "amber": "#92400e",
+        "violet": "#6d28d9",
         # Crisp frosted-white cards with cool soft shadows for real depth.
         "surface": "rgba(255,255,255,0.86)",
         "surface-2": "#eef3fb",
@@ -100,8 +108,7 @@ _PALETTES = {
 
 
 # ----------------------------------------------------------------------
-# The CSS template. All theme-dependent values reference var(--…); accent
-# colours are kept literal because they read well on both backgrounds.
+# The CSS template. All theme-dependent values reference var(--…).
 # ----------------------------------------------------------------------
 _BASE_CSS = """
 /* ============================ Typography ============================ */
@@ -119,7 +126,24 @@ html, body, [class*="css"], .stApp, .stMarkdown, button, input, select, textarea
     color: var(--text);
 }
 header[data-testid="stHeader"] { background: transparent; }
-.block-container { padding-top: 2.0rem; padding-bottom: 3rem; max-width: 1500px; }
+.block-container { padding: 2rem clamp(1rem, 3vw, 5rem) 3rem; max-width: 1500px; }
+@media (min-width: 641px) and (max-width: 1100px) {
+    /* Tablets and half-width windows: at most two columns side by side. */
+    [data-testid="stMain"] [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
+    [data-testid="stMain"] [data-testid="stColumn"] { min-width: calc(50% - 1rem); }
+}
+@media (max-width: 768px) {
+    /* The menu is closed on phones: name its button and fit it to a finger. */
+    .block-container { padding-top: 4rem; }
+    [data-testid="stExpandSidebarButton"] {
+        width: auto !important; height: 44px !important; padding: 0 0.9rem !important;
+        display: flex; align-items: center; gap: 0.4rem; border-radius: 12px;
+        background: var(--menu-bg) !important; border: 1px solid var(--border-2) !important;
+    }
+    [data-testid="stExpandSidebarButton"]::after { content: "Menu"; color: var(--text); font-weight: 700; }
+}
+/* What these hold works without being seen; they would leave gaps. */
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-device"]) { display: none; }
 
 /* Animated aurora sheen drifting across the very top */
 .stApp::before {
@@ -171,7 +195,7 @@ header[data-testid="stHeader"] { background: transparent; }
     position: relative; overflow: hidden;
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 18px; padding: 1.05rem 1.25rem; min-height: 116px;
+    border-radius: 18px; padding: 1.05rem 1.25rem; min-height: 116px; margin-bottom: 1rem;
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
     box-shadow: 0 8px 30px var(--shadow-card);
     transition: transform .25s ease, box-shadow .25s ease, border-color .25s ease;
@@ -187,11 +211,11 @@ header[data-testid="stHeader"] { background: transparent; }
 }
 .glass-card .kpi-value { font-size: 1.8rem; font-weight: 800; color: var(--text-strong); line-height: 1.1; }
 .glass-card .kpi-sub { font-size: 0.78rem; color: var(--text-muted); margin-top: 0.35rem; }
-.kpi-accent-green  .kpi-value { color: #10b981; }
-.kpi-accent-red    .kpi-value { color: #ef4444; }
-.kpi-accent-amber  .kpi-value { color: #d97706; }
-.kpi-accent-blue   .kpi-value { color: #2563eb; }
-.kpi-accent-violet .kpi-value { color: #7c3aed; }
+.kpi-accent-green  .kpi-value { color: var(--up); }
+.kpi-accent-red    .kpi-value { color: var(--down); }
+.kpi-accent-amber  .kpi-value { color: var(--amber); }
+.kpi-accent-blue   .kpi-value { color: var(--flat); }
+.kpi-accent-violet .kpi-value { color: var(--violet); }
 .glass-card.kpi-accent-green::before, .glass-card.kpi-accent-red::before,
 .glass-card.kpi-accent-blue::before, .glass-card.kpi-accent-violet::before,
 .glass-card.kpi-accent-amber::before {
@@ -205,8 +229,12 @@ header[data-testid="stHeader"] { background: transparent; }
 
 /* ============================ Stock cards ========================= */
 /* The dashboard card is a real Streamlit container (keyed st-key-card_*)
-   so the band setter + hit counter live INSIDE the card. Sized compact so
-   FOUR cards fit per row without dropping information. */
+   so the band setter + hit counter live INSIDE the card. As many per row as
+   fit without cutting anything off, at most four. */
+.st-key-cards {
+    display: grid; gap: 1rem;
+    grid-template-columns: repeat(auto-fill, minmax(max(240px, (100% - 3rem) / 4), 1fr));
+}
 div[class*="st-key-card_"] {
     position: relative; overflow: hidden;
     background: var(--surface) !important;
@@ -222,6 +250,7 @@ div[class*="st-key-card_"]:hover {
     box-shadow: 0 22px 54px var(--shadow-strong);
     border-color: var(--border-2);
 }
+div[class*="st-key-card_"] { gap: 0.55rem; }
 div[class*="st-key-card_"] [data-testid="stVerticalBlock"] { gap: 0.45rem; }
 div[class*="st-key-card_"]::before { content:""; position:absolute; left:0; top:0; bottom:0; width:4px; z-index:2; }
 div[class*="st-key-card_up_"]::before   { background: linear-gradient(#34d399,#059669); }
@@ -230,9 +259,10 @@ div[class*="st-key-card_flat_"]::before { background: linear-gradient(#60a5fa,#3
 div[class*="st-key-card_up_"]:hover   { box-shadow: 0 22px 54px rgba(5,150,105,0.26); }
 div[class*="st-key-card_down_"]:hover { box-shadow: 0 22px 54px rgba(185,28,28,0.26); }
 
-.card-spacer { height: 12px; }
 @keyframes cardIn { from { opacity: 0; transform: translateY(14px) scale(.98); } to { opacity: 1; transform: none; } }
 
+/* Streamlit pulls what follows a text up by 1rem, here over the last line. */
+.sc-body { margin-bottom: 1rem; }
 .sc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .sc-idx {
     font-size: 0.60rem; color: var(--text-muted); font-weight: 700; letter-spacing: 0.08em;
@@ -240,18 +270,21 @@ div[class*="st-key-card_down_"]:hover { box-shadow: 0 22px 54px rgba(185,28,28,0
     padding: 1px 7px; border-radius: 999px;
 }
 .sc-tags { display: flex; align-items: center; gap: 4px; }
-.sc-idx.sc-copy {
-    color: #7c3aed; background: rgba(124,58,237,0.12);
-    border-color: rgba(124,58,237,0.35);
-}
+.sc-idx.sc-copy { color: var(--violet); }
 .sc-code { font-size: 1.05rem; font-weight: 800; color: var(--text-strong); margin: 2px 0 0 0; letter-spacing: 0.01em; }
 .sc-sector { font-size: 0.60rem; color: var(--text-faint); margin-top: 1px; text-transform: uppercase; letter-spacing: 0.06em; white-space: nowrap; }
 .sc-ltp { font-size: 1.55rem; font-weight: 800; color: var(--text-strong); line-height: 1.0; margin: 0; font-variant-numeric: tabular-nums; transition: color .2s ease; white-space: nowrap; }
 .sc-ltp small { font-size: 0.75rem; font-weight: 600; color: var(--text-muted); }
 .sc-change { display: inline-flex; align-items: center; font-size: 0.70rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sc-change.dir-up   { color: #10b981; background: rgba(52,211,153,0.14); border: 1px solid rgba(52,211,153,0.34); }
-.sc-change.dir-down { color: #ef4444; background: rgba(248,113,113,0.14); border: 1px solid rgba(248,113,113,0.34); }
-.sc-change.dir-flat { color: #3b82f6; background: rgba(96,165,250,0.14); border: 1px solid rgba(96,165,250,0.32); }
+.sc-change.dir-up   { color: var(--up); }
+.sc-change.dir-down { color: var(--down); }
+.sc-change.dir-flat { color: var(--flat); }
+/* Coloured labels: a tint of their own colour on a solid ground, so they
+   read the same wherever they are. */
+.pill, .sc-change, .hit-box .chip-in, .sc-idx.sc-copy {
+    background: color-mix(in srgb, currentColor 9%, var(--menu-bg));
+    border: 1px solid color-mix(in srgb, currentColor 40%, transparent);
+}
 .sc-foot {
     font-size: 0.62rem; color: var(--text-faint); margin-top: 0.45rem;
     padding-top: 0.45rem; border-top: 1px solid var(--border);
@@ -293,58 +326,43 @@ div[class*="st-key-dlpop_"] button:hover {
     background: var(--surface-2) !important;
     border-color: var(--border-2) !important;
 }
-/* Compact in-card controls so four cards fit per row */
+/* Compact in-card controls */
 div[class*="st-key-card_"] div.stButton button {
     padding: 0.28rem 0.6rem; min-height: 2rem; border-radius: 10px;
 }
 div[class*="st-key-card_"] div.stButton button p { font-size: 0.82rem !important; }
-/* Emoji glyphs (🔔/✕/🎯) are drawn TALLER than their font-size line box, and
-   the button's inner markdown container clips overflow — which sliced the
-   bell in half. Let the glyphs overflow and give them room to breathe. */
-div[class*="st-key-card_"] div.stButton button [data-testid="stMarkdownContainer"],
-div[class*="st-key-card_"] div.stButton button p,
+/* Emoji glyphs (🎯) are drawn TALLER than their font-size line box, and the
+   button's inner markdown container clips overflow. Let the glyphs overflow
+   and give them room to breathe. */
 div[class*="st-key-bandpop_"] button [data-testid="stMarkdownContainer"],
 div[class*="st-key-bandpop_"] button p,
 div[class*="st-key-dlpop_"] button [data-testid="stMarkdownContainer"],
 div[class*="st-key-dlpop_"] button p {
     overflow: visible !important; line-height: 1.35 !important;
 }
-/* Icon-only card buttons (＋ duplicate, bell, ✕ remove): uniform squares
-   with the glyph dead-centre. Their inner containers carry mixed
-   line-heights (icon font vs text glyph), which left the icons floating
-   off-centre — flex-centre every layer and normalise the line box. */
-div[class*="st-key-card_"] div[class*="_dup_"] button,
-div[class*="st-key-card_"] div[class*="_bell_on_"] button,
-div[class*="st-key-card_"] div[class*="_bell_off_"] button,
-div[class*="st-key-card_"] div[class*="_x_"] button {
-    padding: 0 !important; height: 2rem; min-height: 2rem !important;
-    display: inline-flex; align-items: center; justify-content: center;
+/* The card's buttons: "View Details", then duplicate, bell and remove */
+div[class*="st-key-acts_"] { flex-wrap: nowrap; gap: 6px; }
+div[class*="st-key-acts_"] > div { flex: 1 1 auto; min-width: 0; }
+div[class*="st-key-acts_"] > div:not(:first-child) button { padding: 0; }
+div[class*="st-key-acts_"] [data-testid="stIconMaterial"] { font-size: 1.15rem; }
+@media (hover: hover) {
+    /* With a mouse: three squares. Their names show when pointed at, and
+       stay there for screen readers. */
+    div[class*="st-key-acts_"] > div:not(:first-child) { flex: 0 0 2rem; }
+    div[class*="st-key-acts_"] > div:not(:first-child) [data-testid="stMarkdownContainer"] {
+        position: absolute; width: 1px; height: 1px; overflow: hidden;
+        clip-path: inset(50%);
+    }
 }
-div[class*="st-key-card_"] div[class*="_dup_"] button [data-testid="stMarkdownContainer"],
-div[class*="st-key-card_"] div[class*="_bell_on_"] button [data-testid="stMarkdownContainer"],
-div[class*="st-key-card_"] div[class*="_bell_off_"] button [data-testid="stMarkdownContainer"],
-div[class*="st-key-card_"] div[class*="_x_"] button [data-testid="stMarkdownContainer"],
-div[class*="st-key-card_"] div[class*="_dup_"] button p,
-div[class*="st-key-card_"] div[class*="_bell_on_"] button p,
-div[class*="st-key-card_"] div[class*="_bell_off_"] button p,
-div[class*="st-key-card_"] div[class*="_x_"] button p {
-    display: flex; align-items: center; justify-content: center;
-    line-height: 1 !important; margin: 0 !important;
+@media (hover: none) {
+    /* On a touch screen: named, and big enough for a finger. */
+    div[class*="st-key-card_"] button { min-height: 44px !important; }
+    div[class*="st-key-acts_"] { flex-wrap: wrap; }
+    div[class*="st-key-acts_"] > div:first-child { flex-basis: 100%; }
+    div[class*="st-key-acts_"] > div:not(:first-child) { flex: 1 1 0; }
 }
-div[class*="_bell_on_"] button [data-testid="stIconMaterial"],
-div[class*="_bell_off_"] button [data-testid="stIconMaterial"],
-div[class*="_dup_"] button [data-testid="stIconMaterial"] {
-    font-size: 1.15rem; line-height: 1; display: block;
-}
-/* the ✕ is a text glyph — size it to match the icon buttons visually */
-div[class*="st-key-card_"] div[class*="_x_"] button p { font-size: 0.92rem !important; }
-div[class*="_bell_on_"] button {
-    background: rgba(245,158,11,0.16) !important;
-    border: 1px solid rgba(245,158,11,0.50) !important;
-}
-div[class*="_bell_on_"] button [data-testid="stIconMaterial"] { color: #d97706 !important; }
-div[class*="_bell_on_"] button:hover { background: rgba(245,158,11,0.26) !important; }
-div[class*="_bell_off_"] button { opacity: 0.65; }
+div[class*="_bell_on_"] button { border-color: color-mix(in srgb, var(--amber) 50%, transparent) !important; }
+div[class*="_bell_on_"] button [data-testid="stIconMaterial"] { color: var(--amber) !important; }
 div[class*="st-key-bandpop_"] button:hover {
     filter: brightness(1.08);
     border-color: var(--band-btn-border) !important;
@@ -375,14 +393,13 @@ div[class*="st-key-bandpop_"] button:hover {
     font-size: 0.82rem !important; font-weight: 600 !important;
 }
 
-/* Price row: LTP left, change pill right — always one line each */
+/* Price row: LTP left, change pill right, or below it if there's no room */
 .sc-pricerow {
     display: flex; align-items: center; justify-content: space-between;
-    gap: 8px; margin: 0.4rem 0 0.15rem 0;
+    flex-wrap: wrap; gap: 4px 8px; margin: 0.4rem 0;
 }
-/* The 'times hit' counter: a full-width strip under the price made of two
-   fixed single-line rows (title + state chip, then count + condition), so
-   nothing ever wraps or clips and every card keeps the same height. */
+/* The 'times hit' counter: a full-width strip under the price with a title
+   and one row per condition (count, condition, state chip). */
 .hit-box {
     position: relative;
     border-radius: 12px; padding: 0.45rem 0.6rem; margin-top: 0.25rem;
@@ -402,7 +419,7 @@ div[class*="st-key-bandpop_"] button:hover {
 }
 .hit-box .hit-row { display: flex; align-items: baseline; gap: 8px; margin-top: 2px; min-width: 0; }
 .hit-box .hit-row + .hit-row { margin-top: 4px; }
-.hit-box .chip-in { color: #10b981; background: rgba(52,211,153,0.16); border: 1px solid rgba(52,211,153,0.40); }
+.hit-box .chip-in { color: var(--up); }
 .hit-box .chip-out { color: var(--text-muted); background: var(--surface-2); border: 1px solid var(--border); }
 .hit-box .hit-count {
     font-size: 1.3rem; font-weight: 900; line-height: 1.0;
@@ -412,23 +429,21 @@ div[class*="st-key-bandpop_"] button:hover {
 }
 .hit-box .hit-sub {
     font-size: 0.62rem; color: var(--text-muted); min-width: 0;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .hit-box.hit-in { border-color: rgba(52,211,153,0.45); box-shadow: 0 0 18px rgba(52,211,153,0.16); }
 /* green count only on the row(s) whose condition is satisfied right now */
 .hit-box .hit-row.row-in .hit-count {
-    background: linear-gradient(90deg, #10b981, #059669);
-    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    background: none; -webkit-text-fill-color: var(--up);
 }
 .hit-box.hit-unset .hit-count { background: none; -webkit-text-fill-color: var(--text-faint); color: var(--text-faint); }
 
 /* ============================ Pills / badges ====================== */
-.pill { display: inline-block; padding: 0.28rem 0.85rem; border-radius: 999px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.03em; }
-.pill-green { background: rgba(16,185,129,0.15); color:#10b981 !important; border:1px solid rgba(16,185,129,0.4); }
-.pill-red   { background: rgba(239,68,68,0.15);  color:#ef4444 !important; border:1px solid rgba(239,68,68,0.4); }
-.pill-amber { background: rgba(217,119,6,0.15);  color:#d97706 !important; border:1px solid rgba(217,119,6,0.4); }
-.pill-blue  { background: rgba(37,99,235,0.15);  color:#2563eb !important; border:1px solid rgba(37,99,235,0.4); }
-.pill-violet{ background: rgba(124,58,237,0.15); color:#7c3aed !important; border:1px solid rgba(124,58,237,0.4); }
+.pill { display: inline-block; margin: 2px 0; padding: 0.28rem 0.85rem; border-radius: 999px; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.03em; }
+.pill-green  { color: var(--up) !important; }
+.pill-red    { color: var(--down) !important; }
+.pill-amber  { color: var(--amber) !important; }
+.pill-blue   { color: var(--flat) !important; }
+.pill-violet { color: var(--violet) !important; }
 
 .live-badge {
     display: inline-flex; align-items: center; gap: 0.55rem;
@@ -483,7 +498,7 @@ div.stButton button:disabled { background: var(--surface) !important; color: var
 
 /* high-visibility refresh button */
 .st-key-btn_refresh button {
-    background: linear-gradient(135deg, #f59e0b, #dc2626) !important; color: #fff !important;
+    background: linear-gradient(135deg, #c2410c, #b91c1c) !important; color: #fff !important;
     border: 1px solid rgba(255,255,255,0.25) !important; font-weight: 800 !important;
     box-shadow: 0 0 16px rgba(220,38,38,0.4);
 }
@@ -641,6 +656,8 @@ label[data-testid="stWidgetLabel"], .stCheckbox label, .stRadio label, .stToggle
 .stCheckbox label p, .stToggle label p {
     color: var(--text) !important;
 }
+[data-testid="stTooltipIcon"] svg { stroke: var(--text-muted) !important; }  /* the "?" */
+[data-testid="stCaptionContainer"] { opacity: 1 !important; }
 [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * { color: var(--text-muted) !important; }
 
 /* ============================ Tabs / nav ========================= */
@@ -653,8 +670,9 @@ label[data-testid="stWidgetLabel"], .stCheckbox label, .stRadio label, .stToggle
 [data-testid="stSidebar"], [data-testid="stSidebar"] p, [data-testid="stSidebar"] label,
 [data-testid="stSidebar"] [data-testid="stMarkdownContainer"] { color: var(--text); }
 [data-testid="stSidebar"] .sb-brand { font-size: 1.2rem; font-weight: 800; letter-spacing: -0.01em;
-    background: linear-gradient(90deg,#60a5fa,#c084fc); -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    background: var(--hero-title-grad); -webkit-background-clip: text; -webkit-text-fill-color: transparent;
     border-top: 1px solid var(--nav-sep-color); padding-top: var(--nav-sep-pad); }
+.sb-brand span { -webkit-text-fill-color: initial; } /* 📈, not a filled square */
 
 /* ---- Sun / moon theme toggle (a fully restyled st.button switch) ---- */
 .theme-label {
@@ -736,8 +754,8 @@ div[data-baseweb="select"] svg, div[data-baseweb="select"] [data-baseweb="icon"]
 .stNumberInput button:hover { background: var(--surface-2) !important; }
 .stNumberInput button [data-testid="stIconMaterial"], .stNumberInput button svg { color: var(--input-text) !important; fill: var(--input-text) !important; }
 
-/* Help "?" icons next to widget labels */
-[data-testid="stWidgetLabelHelp"] svg, [data-testid="stTooltipHoverTarget"] svg { fill: var(--text-muted) !important; color: var(--text-muted) !important; }
+/* Help "?" icons next to widget labels: drawn with lines, so not filled */
+button[aria-label^="Help for"] svg { fill: none !important; color: var(--text-muted) !important; }
 
 /* Expander / popover trigger headers */
 [data-testid="stExpander"] summary, [data-testid="stExpander"] summary span,
@@ -772,8 +790,8 @@ div[data-baseweb="select"] svg, div[data-baseweb="select"] [data-baseweb="icon"]
 .dse-table .code { font-weight: 800; color: var(--text-strong); letter-spacing: 0.01em; }
 .dse-table .sector { color: var(--text-muted); }
 .dse-table .idx { color: var(--text-faint); }
-.dse-table .up { color: #10b981; font-weight: 700; }
-.dse-table .down { color: #ef4444; font-weight: 700; }
+.dse-table .up { color: var(--up); font-weight: 700; }
+.dse-table .down { color: var(--down); font-weight: 700; }
 .dse-table .flat { color: var(--text-muted); font-weight: 700; }
 .dse-table td.wrap { white-space: normal; min-width: 200px; color: var(--text-muted); }
 
@@ -802,10 +820,17 @@ div[data-baseweb="select"] svg, div[data-baseweb="select"] [data-baseweb="icon"]
 .top-toast .tt-ico { font-size: 1.05rem; }
 
 /* ============================ Misc ============================== */
-.error-banner { background: linear-gradient(135deg, rgba(248,113,113,0.20), rgba(248,113,113,0.07)); border: 1px solid rgba(248,113,113,0.5); border-radius: 16px; padding: 0.9rem 1.2rem; color: #ef4444; font-weight: 600; margin-bottom: 1rem; }
+.error-banner { background: linear-gradient(135deg, rgba(248,113,113,0.20), rgba(248,113,113,0.07)); border: 1px solid rgba(248,113,113,0.5); border-radius: 16px; padding: 0.9rem 1.2rem; color: var(--down); font-weight: 600; margin-bottom: 1rem; }
 .muted { color: var(--text-muted); font-size: 0.82rem; }
+.site-note { margin: 2rem 0 0; text-align: center; color: var(--text-muted); font-size: 0.8rem !important; }
+/* A trading code that opens its Stock Details; so does the rest of its row
+   (components/device.py) */
+.stock-row { cursor: pointer; }
+.stock-link { color: var(--flat) !important; text-decoration: none !important; }
+.stock-row:hover .stock-link { text-decoration: underline !important; }
 .detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
 .detail-cell { background: var(--surface-inset); border: 1px solid var(--border); border-radius: 13px; padding: 0.7rem 0.85rem; }
+.detail-cell.wide { grid-column: 1 / -1; }
 .detail-cell .k { font-size: 0.66rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.07em; }
 .detail-cell .v { font-size: 1.12rem; font-weight: 700; color: var(--text-strong); margin-top: 3px; font-variant-numeric: tabular-nums; }
 """
@@ -821,6 +846,8 @@ _LIGHT_CSS = """
 label[data-baseweb="checkbox"]:has(> input:not(:checked)) > span:first-child {
     background-color: var(--input-bg) !important; border-color: var(--border-2) !important;
 }
+[data-testid="stRadio"] label:has(> input:not(:checked)) > div:first-child { background: var(--text-faint) !important; }
+[data-testid="stRadio"] label:has(> input:not(:checked)) > div:first-child > div { background: var(--menu-bg) !important; }
 /* st.code block + inline `code` in markdown and captions */
 [data-testid="stCode"] pre {
     background: var(--surface-inset) !important; color: var(--text) !important;
@@ -853,7 +880,7 @@ div[data-baseweb="tooltip"] [data-testid="stTooltipContent"] * { color: var(--te
 /* alert text: the dark theme's pastel blue/yellow/green/red fade out on white */
 [data-testid="stAlertContentInfo"], [data-testid="stAlertContentInfo"] * { color: #1d4ed8 !important; }
 [data-testid="stAlertContentWarning"], [data-testid="stAlertContentWarning"] * { color: #92400e !important; }
-[data-testid="stAlertContentSuccess"], [data-testid="stAlertContentSuccess"] * { color: #047857 !important; }
+[data-testid="stAlertContentSuccess"], [data-testid="stAlertContentSuccess"] * { color: #046c4e !important; }
 [data-testid="stAlertContentError"], [data-testid="stAlertContentError"] * { color: #b91c1c !important; }
 """
 

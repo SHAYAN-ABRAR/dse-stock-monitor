@@ -14,15 +14,25 @@ A live monitor for the Dhaka Stock Exchange (DSE). It follows the price of every
 | Page | What you can do there |
 |---|---|
 | **My Dashboard** | Follow any number of stocks as live cards, each with its price, daily change and your own price conditions. |
-| **Market Overview** | See advancers and decliners, turnover, volume, top gainers and losers, and the most active stocks. Search every instrument by code, index number or sector; the table filters as you type. |
-| **Stock Details** | Study one stock: price and trading figures, day range, performance gauge, and charts of its recorded price and volume. |
-| **Watchlists** | Save groups of stocks under a name and load them onto the dashboard. |
+| **Market Overview** | See advancers and decliners, turnover, volume, top gainers and losers, and the most active stocks. Search every instrument by code, index number or sector; the table filters as you type. Click a stock to open its details. |
+| **Stock Details** | Study one stock: price and trading figures, day range, performance gauge, and charts of its price and volume over up to two years. |
+| **Watchlists** | Save groups of stocks under a name, edit them, and add them to the dashboard or show only them. |
 | **Bulk Download** | Export the company reports of any selection, or of the whole market, as one file. |
-| **Settings** | Set the refresh interval, test the alert sound, and check the state of the data. |
+| **Settings** | Set the refresh interval, test the alert sound, enter WhatsApp details, and check the state of the data. |
 
-| Market Overview | Bulk Download |
+| Market Overview | Stock Details |
 |---|---|
-| ![Top gainers, losers and most active stocks above a table filtered by the word bank](docs/market-overview.webp) | ![A finished file of 25 company reports, ready to save, above the list of stocks to tick](docs/bulk-download.webp) |
+| ![Top gainers, losers and most active stocks above a table filtered by the word bank](docs/market-overview.webp) | ![Trading figures of one stock above a chart of its price over a year](docs/stock-details.webp) |
+
+| Watchlists | Bulk Download |
+|---|---|
+| ![Two saved watchlists with the price of each stock and buttons to load, add, edit and delete](docs/watchlists.webp) | ![A finished file of 25 company reports, ready to save, above the list of stocks to tick](docs/bulk-download.webp) |
+
+### Saved in your browser
+
+There are no accounts. Everything you choose is saved in your own browser: stocks, price conditions and their counts, watchlists, the ticks and ✓ marks on Bulk Download, theme and settings. It is all there at your next visit, even if the site was updated in between, and no other visitor sees it.
+
+Another browser or device starts empty. Clearing the browser's data for the site deletes what you saved, a private window forgets it when you close it, and Safari deletes it after seven days without a visit.
 
 ### Price alerts
 
@@ -44,16 +54,17 @@ The file is built in the background, so you can keep using the site. The whole m
 
 ```mermaid
 flowchart LR
-    browser["Browser"] <--> pages["Pages<br>app.py, ui.py, views/"]
+    saved[("What you chose<br>browser storage")] <--> browser["Browser"]
+    browser <--> pages["Pages<br>app.py, ui.py, views/"]
     pages --> monitor["Market monitor<br>market_monitor.py"]
-    pages --> reports["Company reports<br>company.py"]
+    pages --> reports["Company reports and charts<br>company.py"]
     monitor --> dse["DSE website<br>old.dsebd.org"]
     reports --> dse
-    monitor <--> history[("Price history<br>SQLite")]
+    monitor <--> history[("Recorded prices<br>SQLite")]
 ```
 
-- **Prices.** A single request to DSE returns the price of every instrument. A background thread repeats it every 60 seconds during trading hours (Sunday to Thursday, 10:00 to 14:30 Dhaka time) and every 5 minutes otherwise.
-- **History.** During trading hours, the prices of the stocks on your dashboard and watchlists are recorded. This feeds the charts and the hit counters on the cards. Records older than 30 days are deleted.
+- **Prices.** A single request to DSE returns the price of every instrument. A background thread repeats it every 60 seconds during trading hours (Sunday to Thursday, 10:00 to 14:30 Dhaka time) and every 5 minutes otherwise. If DSE still shows the previous day 15 minutes after the opening, the site treats the day as a public holiday.
+- **History.** The charts show DSE's own daily figures for the last two years. During trading hours, the site also records the prices of the stocks on your dashboard and watchlists, for a chart of the current day. Records older than 30 days are deleted.
 - **Unusual moves.** Each recorded price is compared with the stock's recent history, using a fixed threshold, a z-score and an isolation forest. Outliers are marked on the card and on Stock Details.
 
 **Built with** Python, Streamlit (pages), pandas, Plotly (charts), scikit-learn, Beautiful Soup and SQLite. Hosted on Vercel.
@@ -98,12 +109,12 @@ python -m unittest discover tests
 
 ## Configuration
 
-Every setting has a default. To change one, set an environment variable, or copy [.env.example](.env.example) to `.env` or [config.json.example](config.json.example) to `config.json`. Environment variables and `.env` win over `config.json`. The refresh interval and the WhatsApp details can also be changed on the site, and those changes win over both.
+Every setting has a default. To change one, set an environment variable, or copy [.env.example](.env.example) to `.env` or [config.json.example](config.json.example) to `config.json`. Environment variables and `.env` win over `config.json`.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `REFRESH_INTERVAL_SECONDS` | `60` | Seconds between price updates during trading hours (30 or more) |
-| `HISTORY_RETENTION_DAYS` | `30` | Days of price history to keep |
+| `REFRESH_INTERVAL_SECONDS` | `60` | Seconds between price updates during trading hours (30 to 600), until a visitor chooses their own on the site |
+| `HISTORY_RETENTION_DAYS` | `30` | Days to keep recorded prices |
 | `TRADING_START`, `TRADING_END` | `10:00`, `14:30` | Trading hours, including the post-closing session |
 | `TRADING_CONTINUOUS_END` | `14:20` | End of continuous trading, shown on the site |
 | `trading_days` | `[6, 0, 1, 2, 3]` | Trading days, where Monday is 0 (`config.json` only) |
@@ -116,9 +127,9 @@ Every setting has a default. To change one, set an environment variable, or copy
 
 ### WhatsApp messages
 
-The app can send WhatsApp messages through [Twilio](https://www.twilio.com/docs/whatsapp). Enter the account SID, auth token, sender and recipient under **Settings**, or set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_NUMBER` and `RECIPIENT_WHATSAPP_NUMBER`. With the Twilio sandbox, the recipient must first send its `join` message. **Send test WhatsApp message** then checks the connection.
+The app can send WhatsApp messages through [Twilio](https://www.twilio.com/docs/whatsapp). Enter the account SID, auth token, sender and recipient under **Settings**. With the Twilio sandbox, the recipient must first send its `join` message. **Send test WhatsApp message** then checks the connection. These details are saved unencrypted in your browser, so enter them only on a device you trust.
 
-Automatic WhatsApp alerts are currently switched off. They follow the rules created in [views/alerts.py](views/alerts.py), and that page is not in the menu. To switch them on, add it to the list of pages in [ui.py](ui.py).
+Automatic WhatsApp alerts are currently switched off. They follow the rules created in [views/alerts.py](views/alerts.py), and that page is not in the menu. To switch them on, add it to the list of pages in [ui.py](ui.py) and set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_NUMBER` and `RECIPIENT_WHATSAPP_NUMBER` on the server. These rules are kept on the server too, so every visitor can see and change them.
 
 ## Deployment
 
@@ -131,10 +142,8 @@ The site runs on Vercel, and every push to `main` deploys it.
 
 ## Good to know
 
-- **One shared dashboard.** The site has no user accounts. Everyone who opens it sees and can change the same dashboard, watchlists and settings, including the WhatsApp details. Do not enter Twilio keys on a site that is open to the public.
-- **Temporary storage on Vercel.** The dashboard, watchlists, settings and price history are cleared when the server goes idle or a new version is deployed. A local copy keeps them.
-- **Monitoring needs an open page on Vercel.** The server stops when nobody has the site open.
-- **Download marks.** The ✓ marks on Bulk Download last until the page is reloaded.
+- **Monitoring needs an open page on Vercel.** The server stops when nobody has the site open. Until the next visit no hits are counted and no alerts are given, and the prices recorded for the chart of the current day are lost. A local copy keeps them.
+- **Sectors.** DSE's price page does not give them, so they are listed in [sectors.py](sectors.py). A stock that is listed later shows as "Other" until it is added there.
 - **Data source.** Prices and reports come from `old.dsebd.org`, DSE's previous website. If DSE retires it, [market.py](market.py) and [company.py](company.py) must be moved to the new one, `www.dse.com.bd`.
 
 ## Project structure
@@ -143,10 +152,12 @@ The site runs on Vercel, and every push to `main` deploys it.
 app.py               Entry point: serves the site and keeps its connections alive
 ui.py                Page setup and menu
 views/               One file per page
-components/          Cards, charts, search box, alert sound and styles
+components/          Cards, charts, search box, alert sound, browser storage and styles
 runtime.py           Sidebar, stock picker and other parts shared by all pages
+user_data.py         What one visitor has chosen, as saved in their browser
 
 market.py            Reads the prices of the whole market
+sectors.py           The sector of every instrument
 market_monitor.py    Background updates, price history and alert rules
 market_db.py         SQLite storage
 company.py           Company reports and bulk downloads
@@ -157,11 +168,12 @@ utils.py             Trading hours, time zone and number formats
 
 certs/               Certificate that DSE's server leaves out, so HTTPS checks stay on
 docs/                Pictures used in this file
-tests/               Tests for bulk downloads, connections and the page itself
+preview.jpg          Picture shown with a shared link to the site
+tests/               Tests for prices, saved data, bulk downloads, connections and the page itself
 ```
 
 `scraper.py`, `scheduler.py` and `database.py` belong to the first version, which watched a single stock. The site no longer uses them.
 
 ## Disclaimer
 
-For information only, not financial advice. The figures are shown as DSE publishes them. Please respect DSE's terms of use; the default refresh interval is deliberately gentle.
+This is an unofficial site, not run by the Dhaka Stock Exchange. It is for information only and is not investment advice. The figures are shown as DSE publishes them. Please respect DSE's terms of use; the default refresh interval is deliberately gentle.

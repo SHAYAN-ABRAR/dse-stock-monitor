@@ -33,6 +33,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from config import AppConfig
+from sectors import SECTOR_OF
 from utils import now_dhaka
 
 logger = logging.getLogger(__name__)
@@ -80,37 +81,8 @@ HEADERS = {
 PRICE_SANITY_MAX = 1_000_000.0
 
 
-# ----------------------------------------------------------------------
-# Lightweight, heuristic sector inference.
-# The scroll page does not expose sector/company name, so we derive a
-# best-effort sector from well-known trading-code patterns. This powers
-# the sector filter on the overview; it is intentionally conservative.
-# ----------------------------------------------------------------------
-_SECTOR_RULES: List[tuple] = [
-    (re.compile(r"MF$|MUTUAL", re.I), "Mutual Fund"),
-    (re.compile(r"BANK$|^.*BANK", re.I), "Bank"),
-    (re.compile(r"(LIFE|INSUR|INS)$|LIFE", re.I), "Insurance"),
-    (re.compile(r"(FIN|LEAS|INVEST|IDLC|FINANCE)", re.I), "NBFI / Finance"),
-    (re.compile(r"(PHARMA|PHAR|LAB|HEALTH|MEDIC)", re.I), "Pharma & Health"),
-    (re.compile(r"(TEX|TEXT|SPIN|YARN|FAB|KNIT|DENIM)", re.I), "Textile"),
-    (re.compile(r"(CEMENT|CEM)", re.I), "Cement"),
-    (re.compile(r"(FUEL|POWER|ENERGY|GAS|PETRO|OIL|SOLAR|ELECTR)", re.I), "Fuel & Power"),
-    (re.compile(r"(FOOD|FOODS|SUGAR|MILK|OIL|BEVER|TEA)", re.I), "Food & Allied"),
-    (re.compile(r"(CERAMIC|CERA|GLASS|TILE)", re.I), "Ceramics"),
-    (re.compile(r"(TEL|GP$|BL$|NET|IT$|TECH|SOFT|DATA|ONLINE)", re.I), "Telecom & IT"),
-    (re.compile(r"(JUTE)", re.I), "Jute"),
-    (re.compile(r"(PAPER|PRINT)", re.I), "Paper & Printing"),
-    (re.compile(r"(TANNERY|LEATHER|FOOTWEAR|SHOE|BATA)", re.I), "Tannery"),
-    (re.compile(r"(CARGO|SHIP|TRANS|AIR|PORT)", re.I), "Travel & Transport"),
-]
-
-
-def infer_sector(code: str) -> str:
-    """Best-effort sector for a trading code (heuristic, not authoritative)."""
-    for pattern, sector in _SECTOR_RULES:
-        if pattern.search(code):
-            return sector
-    return "General / Other"
+# The heading over the table: "Latest Share Price On Dec 23, 2026 at 3:10 PM"
+_AS_OF_RE = re.compile(r"Latest Share Price On (\w+ \d+, \d+ at [\d:]+ [AP]M)")
 
 
 def _to_float(text: str) -> Optional[float]:
@@ -137,7 +109,7 @@ class StockQuote:
 
     index: int                       # row number on the page (1..N)
     code: str                        # trading code, e.g. "OLYMPIC"
-    ltp: Optional[float] = None      # last traded price
+    ltp: Optional[float] = None      # last traded price; None: no trade that day
     high: Optional[float] = None
     low: Optional[float] = None
     close: Optional[float] = None    # CLOSEP* (today's closing price)
@@ -149,6 +121,11 @@ class StockQuote:
     sector: str = ""
     name: str = ""                   # company name (not on this page)
     captured_at: datetime = field(default_factory=datetime.now)
+
+    @property
+    def price(self) -> Optional[float]:
+        """What the stock costs: its last trade, else its last close."""
+        return self.ltp or self.close or self.ycp
 
     @property
     def change_pct(self) -> Optional[float]:
@@ -201,6 +178,7 @@ class MarketSnapshot:
     quotes: List[StockQuote] = field(default_factory=list)
     error: str = ""
     captured_at: datetime = field(default_factory=datetime.now)
+    as_of: Optional[datetime] = None  # when the prices are from, says DSE
     method: str = "table"
 
     @property
@@ -300,22 +278,23 @@ class MarketScraper:
             if not re.match(r"^[A-Z0-9]", code):
                 continue
             idx = _to_int(cells[0]) or (len(quotes) + 1)
-            ltp = _to_float(cells[2])
+            # DSE prints 0 for the prices of a stock nobody traded that day.
+            ltp = _to_float(cells[2]) or None
             if ltp is not None and ltp > PRICE_SANITY_MAX:
                 continue
             quote = StockQuote(
                 index=idx,
                 code=code,
                 ltp=ltp,
-                high=_to_float(cells[3]),
-                low=_to_float(cells[4]),
-                close=_to_float(cells[5]),
+                high=_to_float(cells[3]) or None,
+                low=_to_float(cells[4]) or None,
+                close=_to_float(cells[5]) or None,
                 ycp=_to_float(cells[6]),
                 change=_to_float(cells[7]),
                 trades=_to_int(cells[8]),
                 value_mn=_to_float(cells[9]),
                 volume=_to_int(cells[10]),
-                sector=infer_sector(code),
+                sector=SECTOR_OF.get(code, "Other"),
                 captured_at=now,
             )
             quotes.append(quote)
@@ -326,4 +305,11 @@ class MarketScraper:
                 success=False, error="Parsed table but found 0 valid stock rows"
             )
         logger.info("Market scrape OK: %d stocks", len(quotes))
-        return MarketSnapshot(success=True, quotes=quotes, captured_at=now)
+        as_of = _AS_OF_RE.search(html)
+        try:
+            as_of = as_of and datetime.strptime(
+                as_of[1], "%b %d, %Y at %I:%M %p").replace(tzinfo=now.tzinfo)
+        except ValueError:  # written in another way than today
+            as_of = None
+        return MarketSnapshot(success=True, quotes=quotes, captured_at=now,
+                              as_of=as_of)

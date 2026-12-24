@@ -49,6 +49,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 
@@ -73,6 +74,8 @@ GRAPH_DURATION_LABEL = "2 Years"
 REQUEST_TIMEOUT_SECONDS = 30
 RETRY_SECONDS = 40         # keep asking for a page this long before giving up
 CACHE_TTL_SECONDS = 300.0  # CSV + Excel of one stock share a single scrape
+HISTORY_TTL_SECONDS = 3600.0  # the charts' daily prices: one new day a day
+HISTORY_PATIENCE = 8       # seconds a page waits for them before going without
 
 # Graph popups embed the series as dygraphs CSV literals:
 #   "Date,Price\n" + "2024-07-14,3.6\n" + ...
@@ -136,19 +139,21 @@ def _open_session() -> None:
     _worker.session = requests.Session()
 
 
-def _get(url: str, params: Optional[Dict[str, object]] = None) -> str:
+def _get(url: str, params: Optional[Dict[str, object]] = None,
+         patience: float = RETRY_SECONDS) -> str:
     """HTTP GET, retried with growing pauses. Raises CompanyFetchError.
 
     DSE has hiccups of a few seconds in which it sends cut-off pages as
     HTTP 200, so a page only counts once its closing tag has arrived.
     """
-    give_up_at = time.monotonic() + RETRY_SECONDS
+    give_up_at = time.monotonic() + patience
     pause = 1
     while True:
         try:
             resp = getattr(_worker, "session", requests).get(
                 url, params=params, headers=HEADERS,
-                verify=_ca_bundle_path(), timeout=REQUEST_TIMEOUT_SECONDS,
+                verify=_ca_bundle_path(),
+                timeout=min(REQUEST_TIMEOUT_SECONDS, patience),
             )
             if resp.status_code in (404, 410):
                 raise PageGoneError(
@@ -277,13 +282,14 @@ def _parse_company_page(html: str, code: str) -> Tuple[str, List[Section]]:
     return company_name, sections
 
 
-def _fetch_graph(code: str, graph_type: str, graph_name: str) -> GraphSeries:
+def _fetch_graph(code: str, graph_type: str, graph_name: str,
+                 patience: float = RETRY_SECONDS) -> GraphSeries:
     """Fetch one graph popup and pull its embedded (date, value) series."""
     title = f"{graph_name} ({GRAPH_DURATION_LABEL})"
     # The code goes in unescaped, as in DSE's own links: its graph script
     # has no data for "KAY%26QUE".
     html = _get(f"{GRAPH_URL}?inst={code}&duration={GRAPH_DURATION_MONTHS}"
-                f"&type={graph_type}")
+                f"&type={graph_type}", patience=patience)
     header = _GRAPH_HEADER_RE.search(html)
     value_col = header.group(1).strip() if header else graph_name
     points = [(date, float(value))
@@ -344,6 +350,42 @@ def get_company_report(code: str) -> CompanyReport:
     with _cache_lock:
         _cache[key] = (time.monotonic(), report)
     return report
+
+
+# ----------------------------------------------------------------------
+# Daily history for the charts on the Stock Details page
+# ----------------------------------------------------------------------
+def daily_history(code: str) -> pd.DataFrame:
+    """Closing price (``ltp``) and ``volume`` of each trading day (``ts``)
+    of the last 2 years, oldest first. May raise."""
+    with ThreadPoolExecutor(2) as pool:
+        price, volume = pool.map(
+            lambda graph: _fetch_graph(code, *graph, patience=HISTORY_PATIENCE),
+            [("price", "Closing Price"), ("vol", "Total Volume")])
+    days = pd.DataFrame(price.points, columns=["ts", "ltp"]).merge(
+        pd.DataFrame(volume.points, columns=["ts", "volume"]),
+        on="ts", how="left")
+    days["ts"] = pd.to_datetime(days["ts"])
+    return days.sort_values("ts", ignore_index=True)
+
+
+_history: Dict[str, Tuple[float, pd.DataFrame]] = {}  # code: (keep until, it)
+
+
+def get_daily_history(code: str) -> pd.DataFrame:
+    """Cached ``daily_history``. Never raises: when DSE doesn't answer it is
+    empty (or the last one), and DSE is asked again after a minute."""
+    keep_until, days = _history.get(code, (0, pd.DataFrame()))
+    if time.monotonic() < keep_until:
+        return days
+    keep = HISTORY_TTL_SECONDS
+    try:
+        days = daily_history(code)
+    except CompanyFetchError as exc:
+        logger.warning("No daily history for %s: %s", code, exc)
+        keep = 60
+    _history[code] = (time.monotonic() + keep, days)
+    return days
 
 
 # ----------------------------------------------------------------------

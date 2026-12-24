@@ -3,8 +3,8 @@ views/overview.py
 -----------------
 Market Overview — the landing page. A live, breathing snapshot of the
 whole Dhaka Stock Exchange: market breadth KPIs, top gainers / losers /
-most-active, and a searchable table of every listed instrument with
-one-click "add to dashboard".
+most-active, and a searchable table of every listed instrument (a click
+opens its details) with one-click "add to dashboard".
 """
 
 from __future__ import annotations
@@ -12,36 +12,35 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+from components.device import stock_link
 from components.search_box import search_box
-from runtime import get_monitor, kpi_card, live_clock, pill, stock_picker
+from runtime import (get_monitor, kpi_card, live_clock, pill, prices_from,
+                     remembered, status_pills, stock_picker)
 from utils import fmt_compact, fmt_money
 
 monitor = get_monitor()
-cfg = monitor.cfg
-
-live_clock(cfg)
 
 
-def _mover_rows(quotes, *, by, reverse, n=6):
+def _mover_rows(quotes, n=6):
     rows = ""
     for q in quotes[:n]:
         pct = q.change_pct
         direction = q.direction
-        color = {"up": "#10b981", "down": "#ef4444",
+        color = {"up": "var(--up)", "down": "var(--down)",
                  "flat": "var(--text-muted)"}[direction]
         arrow = {"up": "▲", "down": "▼", "flat": "◆"}[direction]
         pct_str = f"{pct:+.2f}%" if pct is not None else "—"
         rows += (
-            f'<div style="display:flex;justify-content:space-between;align-items:center;'
+            f'<div class="stock-row" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;'
             f'padding:8px 10px;border-bottom:1px solid var(--border);">'
-            f'<div><span style="font-weight:700;color:var(--text-strong);">{q.code}</span>'
+            f'<div><span style="font-weight:700;color:var(--text-strong);">{stock_link(q.code)}</span>'
             f'<span style="font-size:0.68rem;color:var(--text-faint);margin-left:6px;">#{q.index}</span></div>'
             f'<div style="text-align:right;">'
             f'<span style="color:var(--text);font-variant-numeric:tabular-nums;">{fmt_money(q.ltp)}</span>'
             f'<span style="color:{color};font-weight:700;margin-left:10px;">{arrow} {pct_str}</span>'
             f'</div></div>'
         )
-    return rows
+    return rows or '<div class="kpi-sub">No trades yet</div>'
 
 
 def _market_table_html(view: pd.DataFrame) -> str:
@@ -62,8 +61,8 @@ def _market_table_html(view: pd.DataFrame) -> str:
         chg_s = "—" if pd.isna(chg) else f"{chg:+,.2f}"
         pct_s = "—" if pd.isna(pct) else f"{pct:+.2f}%"
         rows.append(
-            f'<tr><td class="idx">{whole(r["#"])}</td>'
-            f'<td class="l code">{r["Code"]}</td>'
+            f'<tr class="stock-row"><td class="idx">{whole(r["#"])}</td>'
+            f'<td class="l code">{stock_link(r["Code"])}</td>'
             f'<td class="l sector">{r["Sector"]}</td>'
             f'<td>{num(r["LTP"])}</td>'
             f'<td class="{cls}">{chg_s}</td>'
@@ -87,41 +86,35 @@ def _market_table_html(view: pd.DataFrame) -> str:
 
 @st.fragment(run_every="15s")
 def live_overview() -> None:
+    live_clock()
     quotes = monitor.all_quotes()
-    if not quotes:
-        st.warning("Market data is still loading. Use **⚡ Refresh now** "
-                   "in the sidebar.")
-        return
-
-    traded = [q for q in quotes if q.ltp not in (None, 0)]
+    traded = [q for q in quotes if q.ltp]
     adv = sum(1 for q in traded if (q.change or 0) > 0)
     dec = sum(1 for q in traded if (q.change or 0) < 0)
     unch = len(traded) - adv - dec
     total_value = sum((q.value_mn or 0) for q in quotes)
     total_volume = sum((q.volume or 0) for q in quotes)
 
-    snap = monitor.snapshot()
-    run_pill = pill("● LIVE", "green") if snap["running"] else pill("● PAUSED", "red")
-    breadth = "green" if adv >= dec else "red"
-    st.markdown(
-        f'{run_pill}&nbsp;&nbsp;'
-        f'{pill(f"▲ {adv} ADVANCING", "green")}&nbsp;&nbsp;'
-        f'{pill(f"▼ {dec} DECLINING", "red")}&nbsp;&nbsp;'
-        f'{pill(f"◆ {unch} UNCHANGED", "blue")}&nbsp;&nbsp;'
-        f'{pill("MARKET " + ("BULLISH" if adv >= dec else "BEARISH"), breadth)}',
-        unsafe_allow_html=True,
-    )
+    pills = [status_pills()]
+    if traded:  # not before the day's first trades
+        pills += [
+            pill(f"▲ {adv} ADVANCING", "green"),
+            pill(f"▼ {dec} DECLINING", "red"),
+            pill(f"◆ {unch} UNCHANGED", "blue"),
+            pill("MARKET BULLISH", "green") if adv >= dec
+            else pill("MARKET BEARISH", "red")]
+    st.markdown("&ensp;".join(pills + [prices_from()]), unsafe_allow_html=True)
 
     # ---- KPI strip ----
     k1, k2, k3, k4 = st.columns(4)
     k1.markdown(kpi_card("Listed Instruments", str(len(quotes)),
-                         f"{len(traded)} traded today", "kpi-accent-blue"),
+                         f"{len(traded)} of them traded", "kpi-accent-blue"),
                 unsafe_allow_html=True)
     k2.markdown(kpi_card("Market Breadth", f"{adv} / {dec}",
                          "advancers / decliners",
                          "kpi-accent-green" if adv >= dec else "kpi-accent-red"),
                 unsafe_allow_html=True)
-    k3.markdown(kpi_card("Total Turnover", f"{fmt_compact(total_value)}M",
+    k3.markdown(kpi_card("Total Turnover", f"{total_value / 10:,.1f} crore",
                          "BDT value traded", "kpi-accent-violet"),
                 unsafe_allow_html=True)
     k4.markdown(kpi_card("Total Volume", fmt_compact(total_volume),
@@ -139,22 +132,22 @@ def live_overview() -> None:
     m1, m2, m3 = st.columns(3)
     with m1:
         st.markdown('<div class="glass-card" style="min-height:auto;padding-bottom:4px;">'
-                    '<div class="kpi-label" style="color:#34d399;">Top Gainers</div>'
-                    + _mover_rows(gainers, by="pct", reverse=True) + '</div>',
+                    '<div class="kpi-label" style="color:var(--up);">Top Gainers</div>'
+                    + _mover_rows(gainers) + '</div>',
                     unsafe_allow_html=True)
     with m2:
         st.markdown('<div class="glass-card" style="min-height:auto;padding-bottom:4px;">'
-                    '<div class="kpi-label" style="color:#f87171;">Top Losers</div>'
-                    + _mover_rows(losers, by="pct", reverse=False) + '</div>',
+                    '<div class="kpi-label" style="color:var(--down);">Top Losers</div>'
+                    + _mover_rows(losers) + '</div>',
                     unsafe_allow_html=True)
     with m3:
         st.markdown('<div class="glass-card" style="min-height:auto;padding-bottom:4px;">'
-                    '<div class="kpi-label" style="color:#60a5fa;">Most Active (Volume)</div>'
-                    + _mover_rows(active, by="vol", reverse=True) + '</div>',
+                    '<div class="kpi-label" style="color:var(--flat);">Most Active (Volume)</div>'
+                    + _mover_rows(active) + '</div>',
                     unsafe_allow_html=True)
 
-    st.caption(f"Live snapshot · {snap['stock_count']} stocks · "
-               f"auto-refreshing every 15s · {snap['trading_hours_reason']}")
+    st.caption(f"{len(quotes)} stocks · auto-refreshing every 15s · "
+               f"{monitor.market_status()[1]}")
 
 
 live_overview()
@@ -178,14 +171,14 @@ with f1:
     query = search_box("e.g. OLYMPIC · 260 · Bank", key="ov_search",
                        label="Search by code, index number or sector")
 sectors = ["All sectors"] + sorted({q.sector for q in quotes})
-sector = f2.selectbox("Sector", sectors, key="ov_sector")
+sector = remembered(f2.selectbox, "Sector", sectors, key="ov_sector")
 
 view = df
 if query.strip():
     ql = query.strip().lower()
     view = view[
-        view["Code"].str.lower().str.contains(ql)
-        | view["Sector"].str.lower().str.contains(ql)
+        view["Code"].str.lower().str.contains(ql, regex=False)
+        | view["Sector"].str.lower().str.contains(ql, regex=False)
         | view["#"].astype(str).eq(ql)
     ]
 if sector != "All sectors":
@@ -193,17 +186,19 @@ if sector != "All sectors":
 
 # ---- Sort controls (the themed HTML table below isn't click-sortable) ----
 s1, s2, _ = st.columns([2, 1, 2])
-sort_col = s1.selectbox(
-    "Sort by",
+sort_col = remembered(
+    s1.selectbox, "Sort by",
     ["#", "Code", "Sector", "LTP", "Change", "Change %", "Volume",
      "Value (mn)", "Trades", "High", "Low"],
     key="ov_sort")
-descending = s2.selectbox("Order", ["Ascending", "Descending"],
-                          key="ov_sortdir") == "Descending"
+descending = remembered(
+    s2.selectbox, "Order", ["Ascending", "Descending"],
+    key="ov_sortdir") == "Descending"
 view = view.sort_values(by=sort_col, ascending=not descending,
                         na_position="last")
 
-st.caption(f"Showing {len(view)} of {len(df)} instruments")
+st.caption(f"Showing {len(view)} of {len(df)} instruments · click one for "
+           "its details")
 st.markdown(_market_table_html(view), unsafe_allow_html=True)
 
 # ---- Quick add to dashboard ----

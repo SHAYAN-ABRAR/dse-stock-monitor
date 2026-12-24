@@ -13,12 +13,15 @@ import re
 import streamlit as st
 
 from components.sound import flash_tab, play_chime
-from runtime import flash, get_monitor, hero
+from notifier import WhatsAppNotifier
+from runtime import (flash, get_monitor, get_user, hero, interval_input,
+                     user_config)
 from utils import (fmt_hhmm_12, is_valid_whatsapp_number,
                    normalize_whatsapp_number, now_dhaka)
 
 monitor = get_monitor()
-cfg = monitor.cfg
+user = get_user()
+cfg = user_config()
 
 hero("Settings",
      "WhatsApp alerts · Twilio credentials · refresh cadence · data status")
@@ -35,9 +38,9 @@ sender_now = normalize_whatsapp_number(cfg.twilio_whatsapp_number)
 
 with st.container(border=True):
     if cfg.twilio_configured:
-        st.success("All credentials are saved on this device. The grey text in "
-                   "each box shows the saved value — leave a field empty to "
-                   "keep it.", icon="💾")
+        st.success("All credentials are saved in this browser. The grey text "
+                   "in each box shows the saved value — leave a field empty "
+                   "to keep it.", icon="💾")
     else:
         st.info("Enter your Twilio credentials below to arm WhatsApp alerts. "
                 "Get them free at console.twilio.com.", icon="🔐")
@@ -85,16 +88,17 @@ with st.container(border=True):
             for p in problems:
                 st.error(p)
         else:
-            monitor.update_twilio_credentials(sid_clean, token_clean, sender_clean)
-            ready = monitor.update_recipient_number(recipient_clean)
-            flash("Credentials saved" + ("" if ready else " (check them)"),
-                  "💾" if ready else "⚠️")
+            user.twilio = {"twilio_account_sid": sid_clean,
+                           "twilio_auth_token": token_clean,
+                           "twilio_whatsapp_number": sender_clean,
+                           "recipient_whatsapp_number": recipient_clean}
+            flash("Credentials saved", "💾")
             st.rerun()
 
-    if monitor.notifier.ready:
+    if cfg.twilio_configured:
         st.success(f"WhatsApp armed · alerts go to {recipient_now}", icon="✅")
         if st.button("📨 Send test WhatsApp message"):
-            res = monitor.notifier.send(
+            res = WhatsAppNotifier(cfg).send(
                 f"✅ Test from DSE Terminal — {now_dhaka(cfg):%Y-%m-%d %I:%M:%S %p}")
             if res.sent:
                 st.success(f"Sent! Message SID: {res.sid}")
@@ -142,17 +146,13 @@ with left:
     st.markdown('<div class="section-title">⏱ Refresh & Market Hours</div>',
                 unsafe_allow_html=True)
     with st.container(border=True):
-        interval = st.number_input(
-            "Market refresh interval (seconds)", min_value=30, max_value=600,
-            step=15, value=int(cfg.refresh_interval_seconds), key="set_interval")
-        if int(interval) != cfg.refresh_interval_seconds:
-            monitor.update_refresh_interval(int(interval))
-            flash(f"Refresh interval → {int(interval)}s", "⏱")
+        interval_input("Market refresh interval (seconds)", key="set_interval")
         st.markdown("**Trading hours (Asia/Dhaka)**")
         st.code(
             f"Sun–Thu\n"
             f"Continuous : {fmt_hhmm_12(cfg.trading_start)} – {fmt_hhmm_12(cfg.trading_continuous_end)}\n"
-            f"Post-close : {fmt_hhmm_12(cfg.trading_continuous_end)} – {fmt_hhmm_12(cfg.trading_end)}")
+            f"Post-close : {fmt_hhmm_12(cfg.trading_continuous_end)} – {fmt_hhmm_12(cfg.trading_end)}",
+            language=None)
         st.caption("AI anomaly detection: "
                    + ("enabled ✅" if cfg.ai_enabled else "disabled"))
 
@@ -167,9 +167,13 @@ with right:
         - **History rows stored:** {stats['history_rows']:,}
         - **Alert rules:** {stats['rules']}
         - **Alerts sent:** {stats['alerts_sent']}
-        - **Tracked stocks:** {len(monitor.tracked_codes())}
+        - **Tracked stocks:** {len(user.tracked_codes())}
         - **Last refresh:** {snap['last_refresh_time'].strftime('%I:%M:%S %p') if snap['last_refresh_time'] else '—'}
         """)
+        st.caption("Your stocks, price conditions, watchlists, downloads and "
+                   "settings are saved in **this browser**, on this device. "
+                   "Clearing the browser's data for this site deletes them; "
+                   "other browsers and private windows start empty.")
         st.caption(f"SQLite database: `{cfg.market_db_path}`")
         st.caption(f"History retention: {cfg.history_retention_days} days")
         if snap["consecutive_errors"] > 0:

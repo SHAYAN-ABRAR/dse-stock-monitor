@@ -2,7 +2,7 @@
 runtime.py
 ----------
 Shared runtime helpers used by every view: the cached ``MarketMonitor``
-singleton, global theme injection, the JS live clock, the sidebar control
+singleton, the visitor's own data, the JS live clock, the sidebar control
 panel, and small HTML render helpers.
 
 The monitor is created once per Streamlit server process via
@@ -12,26 +12,23 @@ background thread (and in-memory market cache) is shared across all views.
 
 from __future__ import annotations
 
+from dataclasses import replace
+from html import escape
 from typing import Optional
+from uuid import uuid4
 
 import streamlit as st
 
-from components import charts, styles
+from components import device
 from components.sound import check_and_chime
 from config import AppConfig, load_config
 from market_monitor import MarketMonitor
-from utils import (fmt_hhmm_12, fmt_ts, is_trading_hours, now_dhaka,
-                   parse_hhmm)
-
-# Available UI themes and the default used before a choice is persisted.
-# New visitors land in LIGHT mode; the sidebar toggle still persists a
-# different choice across reloads.
-THEMES = ("dark", "light")
-THEME_DEFAULT = "light"
+from user_data import UserData
+from utils import fmt_day, fmt_time, fmt_ts, is_trading_hours, parse_hhmm
 
 # Bump when MarketMonitor / AppConfig gain or lose fields so a live server
 # rebuilds the cached singleton instead of serving a stale object.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 @st.cache_resource(show_spinner=False)
@@ -45,48 +42,117 @@ def get_monitor() -> MarketMonitor:
     # Rebuild if a hot-reload left us holding a monitor from an older code
     # version (missing a cfg field or a newly added method).
     if (not hasattr(monitor.cfg, "refresh_interval_seconds")
-            or not hasattr(monitor, "get_card_copies")):
+            or not hasattr(monitor, "add_user")):
         _build_monitor.clear()
         monitor = _build_monitor(SCHEMA_VERSION)
     return monitor
 
 
 # ----------------------------------------------------------------------
+# The visitor's own data (see user_data.py)
+# ----------------------------------------------------------------------
+def load_user() -> UserData:
+    """Get the visitor's data from their browser. For ui.py, once per run:
+    the first run of a visit ends here, the browser's answer starts the next.
+    """
+    with st.container(key="device"):
+        saved, stock = device.read(
+            st.session_state.setdefault("_visit", uuid4().hex))
+    if "_user" not in st.session_state:
+        if saved is None:
+            st.stop()
+        st.session_state["_user"] = UserData(
+            saved, refresh_seconds=get_monitor().cfg.refresh_interval_seconds)
+        st.session_state["_saving"] = saved != "blocked"
+    elif saved:
+        get_user().load(saved)
+    get_monitor().add_user(get_user())
+    if stock:
+        open_stock(stock)
+    return get_user()
+
+
+def get_user() -> UserData:
+    return st.session_state["_user"]
+
+
+def open_stock(code: str) -> None:
+    """Go to the Stock Details of ``code``."""
+    st.session_state["detail_code"] = get_user().last_stock = code
+    st.switch_page("views/details.py")
+
+
+def user_config() -> AppConfig:
+    """The settings with the visitor's own Twilio account, never the
+    server's: anybody can open this site."""
+    own = dict.fromkeys(("twilio_account_sid", "twilio_auth_token",
+                         "twilio_whatsapp_number", "recipient_whatsapp_number"),
+                        "")
+    own.update((k, v) for k, v in get_user().twilio.items() if k in own)
+    return replace(get_monitor().cfg, **own)
+
+
+def remembered(widget, label: str, options: list, key: str,
+               default: Optional[str] = None, **kwargs) -> str:
+    """A select box or radio that opens with the visitor's last choice."""
+    choices = get_user().choices
+
+    def remember() -> None:  # only on a real choice: two open tabs would
+        choices[key] = st.session_state[key]  # else overrule each other
+
+    chosen = next((c for c in (choices.get(key), default) if c in options),
+                  options[0])
+    return widget(label, options, index=options.index(chosen), key=key,
+                  on_change=remember, **kwargs)
+
+
+def interval_input(label: str, key: str, **kwargs) -> None:
+    """The number box for the refresh interval, in the sidebar and Settings.
+    Changed in one of them, the other is replaced by a new one: assigning to
+    a box can get lost, and it would then put the old value back."""
+    user = get_user()
+    mine = st.session_state.setdefault(f"_{key}", {"no": 0, "shows": None})
+    if mine["shows"] != user.refresh_seconds:
+        mine.update(no=mine["no"] + 1, shows=user.refresh_seconds)
+    box = f"{key}_{mine['no']}"
+
+    def save() -> None:  # before the page is redrawn: both boxes then show it
+        user.refresh_seconds = mine["shows"] = st.session_state[box]
+        get_monitor().wake()
+        flash(f"Refresh interval → {user.refresh_seconds}s", "⏱")
+
+    st.number_input(label, min_value=30, max_value=600, step=15,
+                    value=user.refresh_seconds, key=box, on_change=save,
+                    **kwargs)
+
+
+# ----------------------------------------------------------------------
 # Small HTML render helpers
 # ----------------------------------------------------------------------
-def inject_theme(theme: str = THEME_DEFAULT) -> None:
-    theme = theme if theme in THEMES else THEME_DEFAULT
-    styles.inject(theme)
-    charts.apply_theme(theme)
-
-
-# ----------------------------------------------------------------------
-# Theme preference (dark / light) — persisted per deployment in app_state
-# and cached in session_state for instant toggling.
-# ----------------------------------------------------------------------
-def get_theme(monitor: MarketMonitor) -> str:
-    """Return the active UI theme, seeding session_state from the DB once."""
-    if "ui_theme" not in st.session_state:
-        try:
-            stored = monitor.repo.get_state("ui_theme", THEME_DEFAULT)
-        except Exception:
-            stored = THEME_DEFAULT
-        st.session_state["ui_theme"] = stored if stored in THEMES else THEME_DEFAULT
-    theme = st.session_state.get("ui_theme", THEME_DEFAULT)
-    return theme if theme in THEMES else THEME_DEFAULT
-
-
-def set_theme(monitor: MarketMonitor, theme: str) -> None:
-    theme = theme if theme in THEMES else THEME_DEFAULT
-    st.session_state["ui_theme"] = theme
-    try:
-        monitor.repo.set_state("ui_theme", theme)
-    except Exception:
-        pass
-
-
 def pill(text: str, kind: str) -> str:
     return f'<span class="pill pill-{kind}">{text}</span>'
+
+
+def status_pills() -> str:
+    """LIVE only while new prices can come in."""
+    paused = not get_user().running
+    if not get_monitor().market_status()[0]:
+        market = pill("MARKET CLOSED", "amber")
+    else:
+        market = pill("MARKET OPEN" if paused else "● LIVE", "green")
+    return (pill("● PAUSED", "red") + "&ensp;" if paused else "") + market
+
+
+def prices_from(time: bool = True) -> str:
+    """Which day the prices are from: "Prices from Wed 23 Dec 2026, 3:10 PM"."""
+    monitor = get_monitor()
+    if when := monitor.prices_from:
+        text = f"Prices from {fmt_day(when)}"
+        if time:
+            text += f", {fmt_time(when)}"
+    else:  # the server has only seen DSE's empty page of this morning
+        text = "Last closing prices" if monitor.no_trades_yet else ""
+    return text.replace(" ", "\N{NO-BREAK SPACE}")  # one line on phones
 
 
 def kpi_card(label: str, value: str, sub: str = "", accent: str = "") -> str:
@@ -138,7 +204,7 @@ def render_flash() -> None:
             f'<div class="top-toast" data-n="{n0 + i + 1}" '
             f'style="animation-delay:{i * _TOAST_STAGGER:.2f}s">'
             f'<span class="tt-ico">{item.get("icon", "")}</span>'
-            f'{item.get("msg", "")}</div>'
+            f'{escape(item.get("msg", ""))}</div>'
         )
     st.markdown(html, unsafe_allow_html=True)
 
@@ -153,8 +219,8 @@ def stock_picker(label: str, options: list, key: str, **kwargs) -> None:
     So when the stocks were changed elsewhere (✕ on a card, Clear all, a
     watchlist), a new widget with a new default takes this one's place.
     """
-    monitor = get_monitor()
-    selected = monitor.get_selected()
+    user = get_user()
+    selected = list(user.selected)
     mine = st.session_state.setdefault(f"_{key}", {"no": 0, "shows": selected})
     if mine["shows"] != selected:
         mine.update(no=mine["no"] + 1, shows=selected)
@@ -169,8 +235,7 @@ def stock_picker(label: str, options: list, key: str, **kwargs) -> None:
             "Remove all stocks from your dashboard?",
             "This clears every card (duplicates included). Your watchlists and "
             "alert rules are kept.",
-            on_confirm=lambda: [monitor.remove_dashboard_stock(c)
-                                for c in monitor.get_selected()],
+            on_confirm=lambda: [user.remove_stock(c) for c in selected],
             clear_key="_clear_all",
             confirm_label="🗑 Yes, clear all",
             success_message="Dashboard cleared", success_icon="🗑",
@@ -179,8 +244,8 @@ def stock_picker(label: str, options: list, key: str, **kwargs) -> None:
                + [(c, "removed", "🗑") for c in listed if c not in picked])
     if not changes:
         return
-    monitor.set_selected(picked + [c for c in selected if c not in options])
-    mine["shows"] = monitor.get_selected()
+    user.select(picked + [c for c in selected if c not in options])
+    mine["shows"] = list(user.selected)
     # Toasts cascade; capped so a huge bulk edit can't spawn dozens.
     for code, verb, icon in changes[:6]:
         flash(f"{code} {verb}", icon)
@@ -248,11 +313,16 @@ _CLOCK_COLORS = {
 }
 
 _CLOCK_HTML = """
+<style>
+  body { margin:0; }
+  #now { display:flex; align-items:center; justify-content:center; gap:14px; }
+  @media (max-width: 560px) { #now { flex-direction:column; gap:1px; } }
+</style>
 <div style="display:flex;flex-direction:column;align-items:center;gap:3px;
     font-family:'Inter','Segoe UI',system-ui,sans-serif;
     background:__CLOCKBG__;border:1px solid __CLOCKBORDER__;
     border-radius:16px;padding:10px 18px;backdrop-filter:blur(14px);">
-  <div style="display:flex;align-items:center;gap:14px;">
+  <div id="now">
     <span id="liveclock" style="font-size:1.8rem;font-weight:800;letter-spacing:0.07em;
         color:__CLOCKTEXT__;font-variant-numeric:tabular-nums;">--:--:--</span>
     <span id="livedate" style="font-size:0.82rem;color:__CLOCKSUB__;"></span>
@@ -264,6 +334,7 @@ _CLOCK_HTML = """
   const TZ = "__TZ__";
   const TRADING_DAYS = [__DAYS__];
   const START_MIN = __START_MIN__, END_MIN = __END_MIN__;
+  const HOLIDAY = __HOLIDAY__;
   function dhakaNow(){ return new Date(new Date().toLocaleString("en-US",{timeZone:TZ})); }
   function fmtDur(ms){ let s=Math.max(0,Math.floor(ms/1000));
     const d=Math.floor(s/86400);s-=d*86400;const h=Math.floor(s/3600);s-=h*3600;
@@ -272,7 +343,7 @@ _CLOCK_HTML = """
     return d>0?d+"d "+core:core; }
   function countdownText(){
     const now=dhakaNow();const mins=now.getHours()*60+now.getMinutes();
-    if(TRADING_DAYS.includes(now.getDay())&&mins>=START_MIN&&mins<END_MIN){
+    if(TRADING_DAYS.includes(now.getDay())&&mins>=START_MIN&&mins<END_MIN&&!HOLIDAY){
       const end=new Date(now);end.setHours(Math.floor(END_MIN/60),END_MIN%60,0,0);
       return "\\uD83D\\uDFE2 Market closes in "+fmtDur(end-now);
     }
@@ -293,17 +364,19 @@ _CLOCK_HTML = """
 """
 
 
-def live_clock(cfg: AppConfig) -> None:
+def live_clock() -> None:
+    cfg = get_monitor().cfg
     start_t = parse_hhmm(cfg.trading_start)
     end_t = parse_hhmm(cfg.trading_end)
-    theme = st.session_state.get("ui_theme", THEME_DEFAULT)
-    colors = _CLOCK_COLORS.get(theme, _CLOCK_COLORS["dark"])
+    holiday = is_trading_hours(cfg)[0] and not get_monitor().market_status()[0]
+    colors = _CLOCK_COLORS[get_user().theme]
     st.iframe(
         _CLOCK_HTML
         .replace("__TZ__", cfg.timezone)
         .replace("__DAYS__", ",".join(str((d + 1) % 7) for d in sorted(cfg.trading_days)))
         .replace("__START_MIN__", str(start_t.hour * 60 + start_t.minute))
         .replace("__END_MIN__", str(end_t.hour * 60 + end_t.minute))
+        .replace("__HOLIDAY__", str(holiday).lower())
         .replace("__CLOCKBG__", colors["bg"])
         .replace("__CLOCKBORDER__", colors["border"])
         .replace("__CLOCKTEXT__", colors["text"])
@@ -314,29 +387,49 @@ def live_clock(cfg: AppConfig) -> None:
 
 
 # ----------------------------------------------------------------------
-# Price-condition notifications — polls the monitor on its own timer (so
-# hits fire on any page while the tab is open): chime + tab flash + toast.
+# On every page, last and then on its own timer: notify of conditions that
+# were just met (chime + tab flash + toast) and keep the visitor's data in
+# their browser, hit counters included.
 # ----------------------------------------------------------------------
 @st.fragment(run_every="8s")
-def _alert_watch() -> None:
-    check_and_chime(get_monitor())
+def background() -> None:
+    with st.container(key="device_background"):
+        check_and_chime(get_monitor(), get_user())
+        device.save(get_user())
+
+
+# ----------------------------------------------------------------------
+# The parts of the sidebar that change by themselves
+# ----------------------------------------------------------------------
+@st.fragment(run_every="15s")
+def _sidebar_status() -> None:
+    st.markdown(status_pills(), unsafe_allow_html=True)
+    st.caption(f"{get_monitor().market_status()[1]}  \n{prices_from()}")
+
+
+@st.fragment(run_every="15s")
+def _sidebar_refreshes() -> None:
+    snap = get_monitor().snapshot()
+    st.caption(f"Stocks loaded: **{snap['stock_count']}** · "
+               f"last refresh {fmt_ts(snap['last_refresh_time'])}")
+    if snap["next_refresh_at"] and get_user().running:
+        st.caption(f"Next refresh ≈ {snap['next_refresh_at'].strftime('%I:%M:%S %p').lstrip('0')}")
 
 
 # ----------------------------------------------------------------------
 # Shared sidebar control panel (rendered once from ui.py, under the nav)
 # ----------------------------------------------------------------------
 def render_sidebar(monitor: MarketMonitor) -> None:
-    cfg = monitor.cfg
-    snap = monitor.snapshot()
+    user = get_user()
     with st.sidebar:
         # The separating line above the brand is drawn as a CSS top-border on
         # .sb-brand (light mode only) — no extra element, so no extra gap.
-        st.markdown('<div class="sb-brand">📈 DSE Terminal</div>',
+        st.markdown('<div class="sb-brand"><span>📈</span> DSE Terminal</div>',
                     unsafe_allow_html=True)
         st.caption("Dhaka Stock Exchange · live monitoring platform")
 
         # ---- Appearance: sun / moon sliding toggle switch ----
-        cur_theme = get_theme(monitor)
+        cur_theme = user.theme
         nxt_theme = "light" if cur_theme == "dark" else "dark"
         mode_label = "🌙 Dark mode" if cur_theme == "dark" else "☀️ Light mode"
         lab_col, sw_col = st.columns([1.5, 1])
@@ -347,49 +440,35 @@ def render_sidebar(monitor: MarketMonitor) -> None:
             # are driven by CSS keyed on the theme in the button's key.
             if st.button("Toggle theme", key=f"theme_toggle_{cur_theme}",
                          help=f"Switch to {nxt_theme} mode"):
-                set_theme(monitor, nxt_theme)
+                user.theme = nxt_theme
                 st.rerun()
 
         st.divider()
 
         # ---- Live monitoring controls ----
-        running = snap["running"]
+        running = user.running
         st.markdown("**Live monitoring**")
         c1, c2 = st.columns(2)
         if c1.button("▶ Start", type="primary" if not running else "secondary",
                      disabled=running, width="stretch", key="sb_start"):
-            monitor.start()
+            user.running = True
+            monitor.wake()
             flash("Monitoring started", "🟢")
             st.rerun()
         if c2.button("⏸ Stop", type="primary" if running else "secondary",
                      disabled=not running, width="stretch", key="sb_stop"):
-            monitor.stop()
+            user.running = False
             flash("Monitoring stopped", "🔴")
             st.rerun()
 
-        status = (pill("● LIVE", "green") if running
-                  else pill("● PAUSED", "red"))
-        open_now, reason = is_trading_hours(cfg)
-        mkt = pill("MARKET OPEN", "green") if open_now else pill("MARKET CLOSED", "amber")
-        st.markdown(f"{status}&nbsp;&nbsp;{mkt}", unsafe_allow_html=True)
-        st.caption(reason)
-
-        # ---- In-tab notifications (chime + tab flash) for condition hits.
-        # Always armed — each dashboard card's 🔔 bell mutes its own stock.
-        # Polls on its own timer so hits fire from any page.
-        _alert_watch()
+        _sidebar_status()
 
         st.divider()
         # ---- Refresh cadence ----
         st.markdown("**Data refresh**")
-        interval = st.number_input(
-            "Every (seconds)", min_value=30, max_value=600, step=15,
-            value=int(cfg.refresh_interval_seconds), key="sb_interval",
-            help="How often the whole market is re-scraped while open. "
-                 "Minimum 30s to stay gentle on dsebd.org.")
-        if int(interval) != cfg.refresh_interval_seconds:
-            monitor.update_refresh_interval(int(interval))
-            flash(f"Refresh interval → {int(interval)}s", "⏱")
+        interval_input("Every (seconds)", key="sb_interval",
+                       help="How often the whole market is re-scraped while "
+                            "open. Minimum 30s to stay gentle on dsebd.org.")
 
         if st.button("⚡ Refresh now", width="stretch", key="btn_refresh"):
             with st.spinner("Scraping the whole market…"):
@@ -400,15 +479,17 @@ def render_sidebar(monitor: MarketMonitor) -> None:
                 flash(f"Refresh failed: {fresh['last_error']}", "❌")
             st.rerun()
 
-        st.caption(f"Stocks loaded: **{snap['stock_count']}** · "
-                   f"last refresh {fmt_ts(snap['last_refresh_time'])}")
-        if snap["next_refresh_at"] and running:
-            st.caption(f"Next refresh ≈ {snap['next_refresh_at'].strftime('%I:%M:%S %p').lstrip('0')}")
+        _sidebar_refreshes()
 
         st.divider()
         # ---- Twilio quick status ----
-        if monitor.notifier.ready:
+        if user_config().twilio_configured:
             st.success("WhatsApp alerts armed", icon="✅")
         else:
             st.warning("WhatsApp not configured — open **Settings**", icon="⚠️")
+        if not st.session_state["_saving"]:
+            st.warning("This browser doesn't let the site save anything: your "
+                       "stocks and settings are gone when you close the page. "
+                       "Private windows and blocked cookies cause this.",
+                       icon="💾")
         st.caption("Data: dsebd.org · Times in Asia/Dhaka")

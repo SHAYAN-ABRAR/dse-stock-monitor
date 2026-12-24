@@ -19,6 +19,7 @@ import streamlit as st
 from ai_analyzer import AnalysisResult
 from company import csv_download_bytes, excel_download_bytes
 from market import StockQuote
+from user_data import condition_satisfied
 from utils import fmt_money, fmt_signed
 
 _ARROW = {"up": "▲", "down": "▼", "flat": "◆"}
@@ -72,21 +73,6 @@ _HIT_META = {
 }
 
 
-def condition_satisfied(condition: str, ltp: Optional[float],
-                        low: Optional[float], high: Optional[float]) -> Optional[bool]:
-    """Is the LTP currently satisfying the condition? None when unknown."""
-    if ltp is None:
-        return None
-    if condition == "above":
-        return low is not None and ltp >= low
-    if condition == "below":
-        return high is not None and ltp <= high
-    if condition == "outside":
-        return (low is not None and high is not None
-                and (ltp < low or ltp > high))
-    return low is not None and high is not None and low <= ltp <= high
-
-
 def card_display_name(slot: str) -> str:
     """Human name for a card slot: 'ACFL' or 'ACFL (copy 2)'."""
     base, _, num = slot.partition("#")
@@ -130,15 +116,12 @@ def _price_step(ref: Optional[float]) -> float:
     return 5.0
 
 
-def hit_box_html(conditions: Optional[list],
-                 per_condition: Optional[list] = None) -> str:
+def hit_box_html(conditions: Optional[list], ltp: Optional[float]) -> str:
     """Display-only HTML for the live counter strip under the price.
 
-    ``conditions`` is the stock's tracked condition list; ``per_condition``
-    aligns with it as ``(hits, satisfied_now)`` pairs. Rendered as a title
-    row plus ONE single-line row per condition (count · description · state
-    chip), so nothing ever wraps and the strip only grows when the user
-    tracks more conditions.
+    ``conditions`` is the card's tracked condition list, hits included.
+    Rendered as a title row plus one row per condition (count · description ·
+    state chip), so the strip only grows when the user tracks more of them.
     """
     if not conditions:
         return (
@@ -149,11 +132,11 @@ def hit_box_html(conditions: Optional[list],
             '<span class="hit-sub">Set a condition below to start counting</span></div>'
             '</div>'
         )
-    per_condition = per_condition or [(0, None)] * len(conditions)
     any_sat = False
     rows = ""
-    for entry, (hits, sat) in zip(conditions, per_condition):
+    for entry in conditions:
         cond = entry.get("condition", "range")
+        sat = condition_satisfied(cond, ltp, entry["low"], entry["high"])
         _, chip_in, chip_out, sub_tpl = _HIT_META.get(cond, _HIT_META["range"])
         lo = entry.get("low") if entry.get("low") is not None else 0.0
         hi = entry.get("high") if entry.get("high") is not None else 0.0
@@ -166,7 +149,7 @@ def hit_box_html(conditions: Optional[list],
             chip = ""
         rows += (
             f'<div class="hit-row{" row-in" if sat is True else ""}">'
-            f'<span class="hit-count">{hits}</span>'
+            f'<span class="hit-count">{entry["hits"]}</span>'
             f'<span class="hit-sub">{sub_tpl.format(lo=lo, hi=hi)}</span>'
             f'{chip}</div>'
         )
@@ -186,7 +169,8 @@ def hit_box_html(conditions: Optional[list],
 
 
 def card_body_html(q: StockQuote, ai: Optional[AnalysisResult] = None,
-                   hit_html: str = "", copy_n: str = "") -> str:
+                   hit_html: str = "", copy_n: str = "",
+                   closed_note: str = "") -> str:
     """Return the HTML for the top section of a card (header, price, counter).
 
     This is the content that lives *inside* the card container — the card
@@ -194,16 +178,22 @@ def card_body_html(q: StockQuote, ai: Optional[AnalysisResult] = None,
     sit inside it), styled via the ``st-key-card_`` CSS. ``hit_html`` (the
     'times in band' counter) is a full-width strip beneath the live price.
     ``copy_n`` marks a duplicate card with a violet 'copy n' badge.
+    ``closed_note`` tells which day the prices are from while the market is
+    closed: nothing on the card is live then.
     """
     direction = q.direction
     arrow = _ARROW[direction]
-    change = fmt_signed(q.change)
     pct = q.change_pct
     pct_str = f"{pct:+.2f}%" if pct is not None else "—"
-    ltp = fmt_money(q.ltp) if q.ltp is not None else "—"
-    updated = q.captured_at.strftime("%I:%M:%S %p").lstrip("0")
-    age = relative_age(q.captured_at)
-    age_part = f" · {age}" if age else ""
+    change = (f"{arrow} {fmt_signed(q.change)} · {pct_str}" if q.ltp
+              else "No trades")
+    if closed_note:
+        foot = closed_note
+    else:
+        updated = q.captured_at.strftime("%I:%M:%S %p").lstrip("0")
+        age = relative_age(q.captured_at)
+        foot = (f'<span class="live-dot"></span> Updated {updated}'
+                + (f" · {age}" if age else ""))
 
     ai_chip = ""
     if ai is not None and ai.is_anomaly:
@@ -221,11 +211,11 @@ def card_body_html(q: StockQuote, ai: Optional[AnalysisResult] = None,
         <div class="sc-tags">{copy_chip}<span class="sc-idx">#{q.index}</span></div>
       </div>
       <div class="sc-pricerow">
-        <div class="sc-ltp">{ltp} <small>BDT</small></div>
-        <div class="sc-change dir-{direction}">{arrow} {change} · {pct_str}</div>
+        <div class="sc-ltp">{fmt_money(q.price)} <small>BDT</small></div>
+        <div class="sc-change dir-{direction}">{change}</div>
       </div>
       {hit_html}
-      <div class="sc-foot"><span class="live-dot"></span> Updated {updated}{age_part} {('· ' + ai_chip) if ai_chip else ''}</div>
+      <div class="sc-foot">{foot} {('· ' + ai_chip) if ai_chip else ''}</div>
     </div>
     """
 
@@ -247,7 +237,7 @@ def _render_band_setter(
     CSS-safe form used in widget keys.
     """
     code = suffix
-    ref = q.ltp if q.ltp is not None else (q.close or q.ycp or 0.0)
+    ref = q.price or 0.0
     step = _price_step(ref)
     saved = {e.get("condition", "range"): e
              for e in (conditions or []) if isinstance(e, dict)}
@@ -374,13 +364,13 @@ def _render_download(q: StockQuote, key_prefix: str, suffix: str) -> None:
         )
 
 
-def _render_bell(col, slot: str, suffix: str, key_prefix: str,
+def _render_bell(slot: str, suffix: str, key_prefix: str,
                  bell_muted_lookup, on_toggle_bell) -> None:
     """YouTube-style notification bell: armed / muted, per card.
 
-    The label is a Material icon (not an emoji): colour-emoji glyphs render
-    taller than their line box and get clipped inside compact buttons,
-    while the icon font sizes exactly.
+    A Material icon (not an emoji): colour-emoji glyphs render taller than
+    their line box and get clipped inside compact buttons, while the icon
+    font sizes exactly.
     """
     name = card_display_name(slot)
     muted = bool(bell_muted_lookup(slot)) if bell_muted_lookup else False
@@ -391,21 +381,21 @@ def _render_bell(col, slot: str, suffix: str, key_prefix: str,
            "and flashes this tab. Click to mute")
     icon = (":material/notifications_off:" if muted
             else ":material/notifications_active:")
-    if col.button(icon, width="stretch",
-                  key=f"{key_prefix}_bell_{state}_{suffix}", help=tip):
+    if st.button("Unmute" if muted else "Mute", icon=icon, width="stretch",
+                 key=f"{key_prefix}_bell_{state}_{suffix}", help=tip):
         if on_toggle_bell:
             on_toggle_bell(slot, not muted)
         st.rerun()
 
 
-def _render_dup(col, slot: str, suffix: str, key_prefix: str,
+def _render_dup(slot: str, suffix: str, key_prefix: str,
                 on_duplicate) -> None:
     """'+' button: spawn an independent duplicate card of this stock."""
-    if col.button(":material/add:", width="stretch",
-                  key=f"{key_prefix}_dup_{suffix}",
-                  help="Duplicate card — adds another card of this stock with "
-                       "its own independent conditions and bell; changing the "
-                       "copy never affects this card"):
+    if st.button("Duplicate", icon=":material/add:", width="stretch",
+                 key=f"{key_prefix}_dup_{suffix}",
+                 help="Duplicate card — adds another card of this stock with "
+                      "its own independent conditions and bell; changing the "
+                      "copy never affects this card"):
         if on_duplicate:
             on_duplicate(slot)
         st.rerun()
@@ -414,20 +404,19 @@ def _render_dup(col, slot: str, suffix: str, key_prefix: str,
 def render_cards(
     cards: List,
     *,
-    cols: int = 3,
     key_prefix: str = "card",
     show_remove: bool = True,
     ai_lookup=None,
     bounds_lookup=None,
-    hits_lookup=None,
     on_save_band=None,
     on_clear_band=None,
     bell_muted_lookup=None,
     on_toggle_bell=None,
     on_duplicate=None,
+    closed_note: str = "",
 ) -> Tuple[Optional[str], Optional[str]]:
     """
-    Render a responsive grid of stock cards.
+    Render a responsive grid of stock cards (laid out by styles.py).
 
     ``cards`` holds either plain ``StockQuote``s or ``(StockQuote, slot)``
     pairs — the slot is the card's identity: the plain code for a stock's
@@ -440,81 +429,56 @@ def render_cards(
     both may be None). The caller decides what to do (e.g. confirm before
     removing a mother card, drop a duplicate straight away).
 
-    When ``bounds_lookup``/``hits_lookup``/``on_save_band``/``on_clear_band``
-    are supplied, each card also shows the condition setter and one live hit
-    counter per tracked condition. With ``bell_muted_lookup``/
-    ``on_toggle_bell``, each card gets a 🔔 bell that arms / mutes its own
-    hit notifications (chime + tab flash). ``on_duplicate`` adds a ＋ button
-    that clones the card into a new independent duplicate.
+    When ``bounds_lookup``/``on_save_band``/``on_clear_band`` are supplied,
+    each card also shows the condition setter and one live hit counter per
+    tracked condition. With ``bell_muted_lookup``/``on_toggle_bell``, each
+    card gets a 🔔 bell that arms / mutes its own hit notifications (chime +
+    tab flash). ``on_duplicate`` adds a ＋ button that clones the card into a
+    new independent duplicate. ``closed_note``: see ``card_body_html``.
     """
     detail_code: Optional[str] = None
     remove_code: Optional[str] = None
     show_band = bounds_lookup is not None
     specs = [c if isinstance(c, tuple) else (c, c.code) for c in cards]
-    for start in range(0, len(specs), cols):
-        row = specs[start:start + cols]
-        columns = st.columns(cols, gap="medium")
-        for col, (q, slot) in zip(columns, row):
-            with col:
-                copy_n = slot.partition("#")[2]
-                # Widget keys need a CSS-safe identity ('#' breaks the
-                # st-key-* class): mother = code, copy n = CODE_cn.
-                suffix = f"{q.code}_c{copy_n}" if copy_n else q.code
-                ai = ai_lookup(q.code) if ai_lookup else None
-                # Counters under the price: compute hits/satisfied once per
-                # tracked condition and embed the strip beneath the LTP.
-                # Conditions belong to the SLOT; hits query the stock's
-                # recorded history, so they use the base code.
-                conditions = (bounds_lookup(slot) or []) if show_band else []
-                hit_html = ""
-                if show_band:
-                    per = []
-                    for e in conditions:
-                        cond = e.get("condition", "range")
-                        lo, hi = e.get("low"), e.get("high")
-                        hits = (hits_lookup(q.code, cond, lo, hi)
-                                if hits_lookup else 0)
-                        per.append((hits,
-                                    condition_satisfied(cond, q.ltp, lo, hi)))
-                    hit_html = hit_box_html(conditions, per)
-                # The whole card is one real Streamlit container so the band
-                # setter (live widgets) sits INSIDE the card. Direction is
-                # encoded in the key to colour the accent rail.
-                with st.container(border=True,
-                                  key=f"card_{q.direction}_{key_prefix}_{suffix}"):
-                    st.markdown(card_body_html(q, ai, hit_html, copy_n=copy_n),
-                                unsafe_allow_html=True)
-                    extras = (int(on_duplicate is not None)
-                              + int(on_toggle_bell is not None)
-                              + int(bool(show_remove)))
-                    btn_cols = (st.columns([2.2] + [0.62] * extras,
-                                           gap="small")
-                                if extras else [st.container()])
-                    it = iter(btn_cols)
-                    if next(it).button("View Details",
-                                       key=f"{key_prefix}_d_{suffix}",
-                                       width="stretch"):
+    with st.container(key="cards"):
+        for q, slot in specs:
+            copy_n = slot.partition("#")[2]
+            # Widget keys need a CSS-safe identity ('#' breaks the
+            # st-key-* class): mother = code, copy n = CODE_cn.
+            suffix = f"{q.code}_c{copy_n}" if copy_n else q.code
+            ai = ai_lookup(q.code) if ai_lookup else None
+            conditions = bounds_lookup(slot) if show_band else []
+            hit_html = hit_box_html(conditions, q.ltp) if show_band else ""
+            # The whole card is one real Streamlit container so the band
+            # setter (live widgets) sits INSIDE the card. Direction is
+            # encoded in the key to colour the accent rail.
+            with st.container(border=True,
+                              key=f"card_{q.direction}_{key_prefix}_{suffix}"):
+                st.markdown(card_body_html(q, ai, hit_html, copy_n=copy_n,
+                                           closed_note=closed_note),
+                            unsafe_allow_html=True)
+                with st.container(horizontal=True, gap="small",
+                                  key=f"acts_{key_prefix}_{suffix}"):
+                    if st.button("View Details", width="stretch",
+                                 key=f"{key_prefix}_d_{suffix}"):
                         detail_code = q.code
                     if on_duplicate is not None:
-                        _render_dup(next(it), slot, suffix, key_prefix,
-                                    on_duplicate)
+                        _render_dup(slot, suffix, key_prefix, on_duplicate)
                     if on_toggle_bell is not None:
-                        _render_bell(next(it), slot, suffix, key_prefix,
+                        _render_bell(slot, suffix, key_prefix,
                                      bell_muted_lookup, on_toggle_bell)
                     if show_remove:
                         x_help = ("Remove this duplicate card" if copy_n
                                   else f"Remove {q.code} from dashboard")
-                        if next(it).button("✕", key=f"{key_prefix}_x_{suffix}",
-                                           help=x_help, width="stretch"):
+                        if st.button("Remove", icon=":material/close:",
+                                     key=f"{key_prefix}_x_{suffix}",
+                                     help=x_help, width="stretch"):
                             remove_code = slot
-                    _render_download(q, key_prefix, suffix)
-                    if show_band:
-                        _render_band_setter(
-                            q, key_prefix, slot=slot, suffix=suffix,
-                            conditions=conditions,
-                            on_save_band=on_save_band, on_clear_band=on_clear_band,
-                        )
-                # breathing room so the next row doesn't collide
-                st.markdown('<div class="card-spacer"></div>',
-                            unsafe_allow_html=True)
+                _render_download(q, key_prefix, suffix)
+                if show_band:
+                    _render_band_setter(
+                        q, key_prefix, slot=slot, suffix=suffix,
+                        conditions=conditions,
+                        on_save_band=on_save_band, on_clear_band=on_clear_band,
+                    )
     return detail_code, remove_code
